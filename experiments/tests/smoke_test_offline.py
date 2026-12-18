@@ -24,7 +24,8 @@ WORK = Path(tempfile.mkdtemp(prefix="jee_smoke_"))
 os.environ["ESV_DATA_DIR"] = str(WORK / "data")
 os.environ["ESV_RESULTS_DIR"] = str(WORK / "results")
 os.environ["OPENROUTER_API_KEY"] = "offline-test"
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / d)
+                for d in ("src", "run", "analysis", "build", "legacy")]
 
 import build_dataset  # noqa: E402
 import common  # noqa: E402
@@ -200,7 +201,7 @@ def main() -> int:
     # Methods on all pairs, 3 solvers
     check(run_methods.main(["--workers", "6"], client=FakeClient(seed=2)) == 0, "run_methods ran")
     for model in common.SOLVER_MODELS:
-        recs = json.loads((common.RESULTS_DIR / common.model_slug(model) / "records.json").read_text(encoding="utf-8"))["instances"]
+        recs = json.loads(common.records_path(model).read_text(encoding="utf-8"))["instances"]
         check(len(recs) == 2 * ds["num_pairs"], f"{model}: one record per instance")
         check(all(all(s is not None for s in r["samples"][m]) for r in recs.values() for m in ("dqa", "cot")), f"{model}: 4+4 samples each")
         check(all(s["temperature"] == common.SAMPLE_TEMPERATURE for r in recs.values() for s in r["samples"]["cot"]), f"{model}: sampled at T=0.7")
@@ -211,7 +212,7 @@ def main() -> int:
     # A small solver too, so the report's --models small path has records to read
     small = common.SMALL_SOLVER_MODELS[0]
     check(run_methods.main(["--workers", "6", "--models", small], client=FakeClient(seed=12)) == 0, "sampling a small solver ran")
-    recs = json.loads((common.RESULTS_DIR / common.model_slug(small) / "records.json").read_text(encoding="utf-8"))["instances"]
+    recs = json.loads(common.records_path(small).read_text(encoding="utf-8"))["instances"]
     check(all(all(s is not None for s in r["samples"][m]) for r in recs.values() for m in ("dqa", "cot")),
           "small solver: 4+4 samples each")
 
@@ -235,9 +236,8 @@ def main() -> int:
           and dv(cands, [mk(None), mk(None), mk(None)]) == ("unreadable", None), "ESV v3 decision rule (strict SOUND, votes break ties)")
     check(run_esv3.main(["--workers", "6"], client=FakeClient(seed=13)) == 0, "run_esv3 ran")
     for model in common.SOLVER_MODELS:
-        folder = common.RESULTS_DIR / common.model_slug(model)
-        base = json.loads((folder / "records.json").read_text(encoding="utf-8"))["instances"]
-        v3 = json.loads((folder / "esv3_records.json").read_text(encoding="utf-8"))["instances"]
+        base = json.loads(common.records_path(model).read_text(encoding="utf-8"))["instances"]
+        v3 = json.loads(common.verification_path(model).read_text(encoding="utf-8"))["instances"]
         check(set(v3) == set(base), f"{model}: ESV v3 on every instance ({len(v3)})")
         una = [r for r in v3.values() if len(r["candidates"]) < 2]
         dis = [r for r in v3.values() if len(r["candidates"]) >= 2]
@@ -258,10 +258,9 @@ def main() -> int:
         check(ok, f"{model}: ESV v3 finals follow the decision rule")
     # The verify prompt shows each distinct answer once and never the vote counts.
     model = common.SOLVER_MODELS[0]
-    folder = common.RESULTS_DIR / common.model_slug(model)
-    base = json.loads((folder / "records.json").read_text(encoding="utf-8"))["instances"]
+    base = json.loads(common.records_path(model).read_text(encoding="utf-8"))["instances"]
     by_id = {i["instance_id"]: i for p in ds["pairs"] for i in (run_methods.make_instance(p, k) for k in ("original", "perturbed"))}
-    iid = next(i for i, r in json.loads((folder / "esv3_records.json").read_text(encoding="utf-8"))["instances"].items() if len(r["candidates"]) >= 2)
+    iid = next(i for i, r in json.loads(common.verification_path(model).read_text(encoding="utf-8"))["instances"].items() if len(r["candidates"]) >= 2)
     import method_prompts as mp  # noqa: E402
     cands = run_esv3.candidates_of(base[iid]["samples"]["cot"], by_id[iid]["answer_format"])
     prompt = mp.build_v3_verify_prompt(by_id[iid], [{"reasoning": "r", "answer": c["answer"]} for c in cands])
@@ -283,25 +282,25 @@ def main() -> int:
     fake = FakeClient(seed=15)
     run_esv3.main(["--workers", "6"], client=fake)
     check(fake.completions.calls == 0, "run_esv3 resumes without new calls")
-    count = len(json.loads((folder / "esv3_records.json").read_text(encoding="utf-8"))["instances"])
+    count = len(json.loads(common.verification_path(model).read_text(encoding="utf-8"))["instances"])
     run_esv3.main(["--workers", "2", "--models", model, "--limit-pairs", "2"], client=FakeClient(seed=16))
-    check(len(json.loads((folder / "esv3_records.json").read_text(encoding="utf-8"))["instances"]) == count, "run_esv3 --limit-pairs keeps other records")
+    check(len(json.loads(common.verification_path(model).read_text(encoding="utf-8"))["instances"]) == count, "run_esv3 --limit-pairs keeps other records")
     # Independent verifier: its checks land in a separate file, tagged, with no USC duplicate
     run_esv3.main(["--workers", "2", "--models", model, "--limit-pairs", "2", "--verifier-model", "openai/gpt-oss-120b"],
                   client=FakeClient(seed=17))
-    vrecs = json.loads((folder / "esv3_records.gpt-oss-120b.json").read_text(encoding="utf-8"))["instances"]
+    vrecs = json.loads(common.verification_path(model, "openai/gpt-oss-120b").read_text(encoding="utf-8"))["instances"]
     check(len(vrecs) > 0 and all(r["verifier_model"] == "openai/gpt-oss-120b" for r in vrecs.values()),
           "--verifier-model writes its own records file, tagged with the verifier")
     check(all(r["methods"]["usc"]["call"] is None for r in vrecs.values()), "verifier mode makes no USC calls")
     check(all(len(r["methods"]["esv3"]["checks"]) == len(r["candidates"]) for r in vrecs.values() if len(r["candidates"]) >= 2),
           "verifier mode checks every candidate")
-    check(len(json.loads((folder / "esv3_records.json").read_text(encoding="utf-8"))["instances"]) == count,
+    check(len(json.loads(common.verification_path(model).read_text(encoding="utf-8"))["instances"]) == count,
           "the self-verify records are untouched by a verifier run")
     check(analyze_esv3.main(["--verifier-model", "openai/gpt-oss-120b"]) == 0,
           "analyze_esv3 reads the verifier records via --verifier-model")
 
     # --- judge-select control: added to existing records without repeating the ESV verification call ---
-    vpath = folder / "esv3_records.gpt-oss-120b.json"
+    vpath = common.verification_path(model, "openai/gpt-oss-120b")
     before = json.loads(vpath.read_text(encoding="utf-8"))["instances"]
     esv_calls_before = {i: json.dumps(r["methods"]["esv3"]["call"]) for i, r in before.items()}
     check(all("judge_select" not in r["methods"] for r in before.values()),
@@ -340,11 +339,11 @@ def main() -> int:
     check(nsent.completions.calls == 0, "a second --judge-select run makes no calls (resume)")
     check(analyze_esv3.main(["--verifier-model", "openai/gpt-oss-120b"]) == 0,
           "analyze_esv3 runs with the judge-select arm present")
-    jreport = (common.RESULTS_DIR / "analysis" / "esv3_report.gpt-oss-120b.md").read_text(encoding="utf-8")
+    jreport = (common.analysis_dir() / "esv3_report.gpt-oss-120b.md").read_text(encoding="utf-8")
     for heading in ("The judge-select control", "Where the two differ", "What judge-select actually returned",
                     "Judge-select (same checker, no ESV form)"):
         check(heading in jreport, f"the report renders the judge-select section: {heading!r}")
-    check(analyze_esv3.main([]) == 0 and "Go / no-go" in (common.RESULTS_DIR / "analysis" / "esv3_report.md").read_text(encoding="utf-8"),
+    check(analyze_esv3.main([]) == 0 and "Go / no-go" in (common.analysis_dir() / "esv3_report.md").read_text(encoding="utf-8"),
           "analyze_esv3 ran (stages 1-3 and the go / no-go line)")
 
     # A second benchmark (GSM8K, integer answers) through the same pipeline, into its own data/ and results/ folders
@@ -362,7 +361,7 @@ def main() -> int:
     g = json.loads(common.FROZEN_DATASET.read_text(encoding="utf-8"))
     check(g["benchmark"] == "gsm8k" and g["num_pairs"] > 0 and all(p["answer_format"] == "integer" for p in g["pairs"]), f"gsm8k pairs are integer-format ({g['num_pairs']})")
     check(run_methods.main(["--workers", "4", "--samples-only", "--benchmark", "gsm8k", "--models", common.SOLVER_MODELS[0]], client=FakeClient(seed=22)) == 0
-          and (WORK / "results" / "gsm8k" / common.model_slug(common.SOLVER_MODELS[0]) / "records.json").exists(), "run_methods --benchmark gsm8k writes under results/gsm8k/")
+          and (WORK / "results" / "gsm8k" / "solvers" / common.model_slug(common.SOLVER_MODELS[0]) / "records.json").exists(), "run_methods --benchmark gsm8k writes under results/gsm8k/")
     check(analyze_esv3.main(["--benchmark", "gsm8k"]) == 0 and (WORK / "results" / "gsm8k" / "analysis" / "esv3_report.md").exists(), "analyze_esv3 --benchmark gsm8k")
     check(sorted(p.relative_to(WORK) for p in (WORK / "results" / "jeebench").rglob("*.json")) == jee_results, "the gsm8k run left the jeebench results untouched")
 
@@ -404,9 +403,11 @@ def main() -> int:
     check(run_esv3.main(["--workers", "4", "--benchmark", "math500", "--models", solver,
                          "--verifier-model", "openai/gpt-oss-120b"], client=FakeClient(seed=34)) == 0,
           "run_esv3 --benchmark math500 --verifier-model ran")
-    folder = WORK / "results" / "math500" / common.model_slug(solver)
-    check((folder / "records.json").exists() and (folder / "esv3_records.json").exists()
-          and (folder / "esv3_records.gpt-oss-120b.json").exists(), "math500 results land in results/math500/<model>/")
+    mroot = WORK / "results" / "math500"
+    vdir = mroot / "verification" / common.model_slug(solver)
+    check((mroot / "solvers" / common.model_slug(solver) / "records.json").exists()
+          and (vdir / "self.json").exists() and (vdir / "gpt-oss-120b.json").exists(),
+          "math500 results land under results/math500/{solvers,verification}/")
     check(analyze_esv3.main(["--benchmark", "math500", "--models", "small"]) == 0,
           "analyze_esv3 --benchmark math500 ran")
     report = (WORK / "results" / "math500" / "analysis" / "esv3_report_small.md").read_text(encoding="utf-8")

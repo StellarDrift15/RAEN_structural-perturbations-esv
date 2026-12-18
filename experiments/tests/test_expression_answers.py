@@ -16,7 +16,8 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / d)
+                for d in ("src", "run", "analysis", "build", "legacy")]
 
 import expression_answers as expr  # noqa: E402
 
