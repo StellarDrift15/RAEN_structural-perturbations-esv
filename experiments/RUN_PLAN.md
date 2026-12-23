@@ -18,6 +18,42 @@ Fixed design. Do not change mid-campaign; every cell must stay comparable.
   or a tied top (4-4). The bar stays conditioned on the exact split (21 gate-open patterns at k=8) unless
   `--bar-mode votes`; thin splits will leave more bars undefined than at k=4.
 
+## Status (2026-12-22): every phase run at k = 8
+
+| phase | result |
+|---|---|
+| 0 generation | Done. 4 solvers x 8 DQA + 8 CoT samples on all 3 benchmarks. Seeds 0-3 of gemma / nemo unchanged. |
+| A checker-alone k = 1 | Done. llama-3.3-70b added; the other 7 checkers were already run (they do not depend on the pool). |
+| B / C verification | Done. ESV v3 + judge-select for all 8 checkers, plus self-verification (ESV + USC), 3 benchmarks. |
+| Solver cross-checks | Done. Each pool solver checks the other three (ESV + judge-select), 3 benchmarks. |
+| D checker-alone maj@8 | Done for all 8 checkers x 3 benchmarks (`checker_alone.s8.json`). |
+| E reports | Done at k = 8 (`*.k8.md`); k = 4 reports regenerated from the unchanged k = 4 records. |
+
+Known gaps (structural, not retryable): phi-4's 16,383-token input limit. Self-verification on jeebench is
+378/386; phi-4 checking gemma is 383/386 (jeebench) and 486/488 (math500).
+
+**Go/no-go outcome (Phase B):** Lambda is not monotone in size. It tracks reasoning: every non-reasoning
+checker sits at Lambda(SOUND) 1.5-2.0 on jeebench (llama-3.3-70b 2.0 vs llama-3.1-8b 1.5), while the reasoning
+checkers climb (qwen3-14b 5.6, gpt-oss-20b 16.7, gpt-oss-120b 37.8). The "expected L" column below was a prior
+guess; the measured values are in `results/audit/all3.<checker>.k8.md`. CVS >= CoT maj@8 in all 24
+checker x benchmark cells, with the gain growing in Lambda (up to +16.5 points: gpt-oss-120b on jeebench).
+
+**Fixes made during the campaign:**
+- Checker-alone resume discarded every instance holding a sample retried at 2x the token cap (call_stage's
+  truncation retry), re-buying all k samples on each resume. Samples at up to 2x now count as the same config.
+- `--samples k` writes `checker_alone.s<k>.json`, so maj@8 can never overwrite the k = 1 baseline.
+- k = 8 reports: undefined McNemar p (only wrong -> wrong overturns) and zero bars on thin splits.
+- Slow reasoning-style models need more workers, not a different provider: qwen3-14b ran at 32 workers and
+  granite-4.2-8b as a checker at 64, with no 429s (both are latency-bound: ~60-70 s per call).
+
+**Cost:** about $157 billed at OpenRouter for this campaign, of which the solver cross-checks were ~$10.4
+(provider sort `throughput` bills ~1.5x the list prices in `cost_table.py`).
+
+**Solver cross-checks:** granite-4.2-8b is a strong checker even with reasoning off (Lambda(judge) 44 / 100 / 17
+on jeebench / math500 / gsm8k; CVS +14.7 / +9.1 / +1.6 over the other three solvers' maj@8). gemma, nemo and
+phi-4 sit at Lambda 1.5-6.7 with gains of -0.1 to +1.7; mistral-nemo on jeebench is the one cell where CVS
+trails maj@8 (-0.1).
+
 ## Two config landmines
 
 1. **`--verifier-reasoning` defaults to `medium`**, which sends `reasoning={"effort":"medium"}`.
@@ -47,7 +83,7 @@ prompt. Each candidate's reasoning is clipped to 6,000 chars (`method_prompts.CO
 | 5 | `google/gemma-3-27b-it` | 27B | 131k | 0.08 | 0.16 | `default` | ~8 |
 | 6 | `openai/gpt-oss-20b` | 20B | 131k | 0.03 | 0.13 | `medium` | ~15 |
 | 7 | `meta-llama/llama-3.3-70b-instruct` | 70B | 131k | 0.59 | 0.79 | `default` | ~25 |
-| 8 | `openai/gpt-oss-120b` **DONE** | 120B | 131k | 0.09 | 0.36 | `medium` | 26-333 |
+| 8 | `openai/gpt-oss-120b` | 120B | 131k | 0.09 | 0.36 | `medium` | 26-333 |
 
 Slots 3-6 are the paper.
 
