@@ -28,30 +28,36 @@ BENCHES = ["gsm8k", "math500", "jeebench"]
 
 
 def solver_baselines(benchmark, solver_slug):
-    """DQA and CoT baselines straight from the solver's own records.json."""
+    """DQA and CoT baselines straight from the solver's own records.json, over the first k samples (common.K);
+    `cot_maj_ref` / `pass_ref` are maj@4 / pass@4 from the first four of the same samples."""
     p = common.records_path(solver_slug, benchmark)
     if not p.exists():
         return None
     inst = json.loads(p.read_text(encoding="utf-8"))["instances"]
-    out = {k: [0, 0] for k in ("dqa1", "dqa_maj", "cot1", "cot_maj", "pass4", "dqa_pass4")}
-    for rec in inst.values():
+    keys = ("dqa1", "dqa_maj", "cot1", "cot_maj", "pass", "dqa_pass", "cot_maj_ref", "pass_ref")
+    out = {k: [0, 0] for k in keys}
+
+    def tally(calls, rec, maj, pk):
         af = rec["answer_format"]
-        gold = rec["gold"]
+        m = common.majority_answer([c.get("normalized_answer") for c in calls], af)
+        out[maj][1] += 1
+        out[maj][0] += int(common.answers_match(
+            m, common.normalize_answer(rec["gold"], af), af)) if m is not None else 0
+        out[pk][1] += 1
+        out[pk][0] += int(any(bool(c.get("correct")) for c in calls))
+
+    for rec in inst.values():
         s = rec.get("samples") or {}
-        for fam, one, maj, p4 in (("dqa", "dqa1", "dqa_maj", "dqa_pass4"),
-                                  ("cot", "cot1", "cot_maj", "pass4")):
-            calls = s.get(fam) or []
-            if not calls:
+        for fam, one, maj, pk in (("dqa", "dqa1", "dqa_maj", "dqa_pass"),
+                                  ("cot", "cot1", "cot_maj", "pass")):
+            calls = common.first_k(s.get(fam), common.K)
+            if calls is None:
                 continue
-            norm = [c.get("normalized_answer") for c in calls]
             out[one][1] += 1
             out[one][0] += int(bool(calls[0].get("correct")))
-            out[maj][1] += 1
-            m = common.majority_answer(norm, af)
-            out[maj][0] += int(common.answers_match(
-                m, common.normalize_answer(gold, af), af)) if m is not None else 0
-            out[p4][1] += 1
-            out[p4][0] += int(any(bool(c.get("correct")) for c in calls))
+            tally(calls, rec, maj, pk)
+            if fam == "cot":
+                tally(calls[:common.REFERENCE_K], rec, "cot_maj_ref", "pass_ref")
     return {k: tuple(v) for k, v in out.items() if v[1]}
 
 
@@ -71,15 +77,15 @@ def checker_alone(benchmark, checker_slug):
 
 
 def arm_accuracies(rows, counts_by_bench, benchmark, arm="judge"):
-    """maj@4, arm ungated, CVS (licensed only), USC, pass@4 over the same instances."""
+    """maj@k, arm ungated, CVS (licensed only), USC, pass@k over the same instances."""
     c = counts_by_bench[benchmark]
-    out = {k: [0, 0] for k in ("maj", "usc", "esv3", "judge", "cvs", "pass4")}
+    out = {k: [0, 0] for k in ("maj", "usc", "esv3", "judge", "cvs", "pass")}
     extra = {"licensed": 0, "attempted": 0, "cvs_better": 0, "cvs_worse": 0}
     for r in rows:
         out["maj"][1] += 1
         out["maj"][0] += int(bool(r["correct"][r["maj"]])) if r["maj"] is not None else 0
-        out["pass4"][1] += 1
-        out["pass4"][0] += int(any(r["correct"]))
+        out["pass"][1] += 1
+        out["pass"][0] += int(any(r["correct"]))
         for a in ("esv3", "judge"):
             v = r[f"{a}_correct"]
             if v is not None:
@@ -120,10 +126,14 @@ def pct(t):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--benchmarks", nargs="*", default=BENCHES)
-    ap.add_argument("--out", default=str(RESULTS / "audit" / "matrix.md"))
+    ap.add_argument("--out", default=None)
+    common.add_k_arg(ap)
     args = ap.parse_args()
+    common.set_k(args.k)
+    k, r = common.K, common.REFERENCE_K
+    args.out = args.out or str(RESULTS / "audit" / f"matrix{common.k_suffix()}.md")
 
-    L = ["# Combined results matrix", "",
+    L = [f"# Combined results matrix (k = {k})", "",
          "Offline re-scoring of stored records; no model calls. `CVS` = the checker's",
          "free-form judge-select pick committed only where Eq. (2) licenses overturning",
          "the vote majority; elsewhere the majority stands. Bars and Lambda fitted per",
@@ -131,8 +141,9 @@ def main():
 
     # --- Part 1: solver baselines (checker-free) -----------------------------
     L += ["## 1. Solver baselines (no checker involved)", "",
-          "| benchmark | solver | n | DQA (1 sample) | DQA maj@4 | CoT (1 sample) | CoT maj@4 | pass@4 (CoT) |",
-          "|---|---|---|---|---|---|---|---|"]
+          f"| benchmark | solver | n | DQA (1 sample) | DQA maj@{k} | CoT (1 sample) | CoT maj@{k} | pass@{k} (CoT) |"
+          + (f" CoT maj@{r} (ref) | pass@{r} (ref) |" if k != r else ""),
+          "|---|---|---|---|---|---|---|---|" + ("---|---|" if k != r else "")]
     for b in args.benchmarks:
         for slug in common.solvers_sampled(b):
             sb = solver_baselines(b, slug)
@@ -140,7 +151,8 @@ def main():
                 continue
             n = sb.get("cot_maj", sb.get("dqa_maj", (0, 0)))[1]
             L.append(f"| {b} | {slug} | {n} | {pct(sb.get('dqa1'))} | {pct(sb.get('dqa_maj'))} "
-                     f"| {pct(sb.get('cot1'))} | {pct(sb.get('cot_maj'))} | {pct(sb.get('pass4'))} |")
+                     f"| {pct(sb.get('cot1'))} | {pct(sb.get('cot_maj'))} | {pct(sb.get('pass'))} |"
+                     + (f" {pct(sb.get('cot_maj_ref'))} | {pct(sb.get('pass_ref'))} |" if k != r else ""))
     L.append("")
 
     # --- Part 2: checker-alone ----------------------------------------------
@@ -156,8 +168,8 @@ def main():
     # --- Part 3: the selection matrix ---------------------------------------
     L += ["## 3. Selection methods, by benchmark x checker", "",
           "Solver pool = every solver verified by that checker, pooled. `Lambda` is the",
-          "judge-select selection likelihood ratio. `Delta` is CVS minus CoT maj@4.", "",
-          "| benchmark | checker | solver pool | n | Lambda | licensed / attempted | CoT maj@4 | USC (own n) | ESV v3 | judge-select | **CVS** | **CVS - maj@4** | CVS vs judge (better/worse, p) | pass@4 | weak-vote share |",
+          f"judge-select selection likelihood ratio. `Delta` is CVS minus CoT maj@{k}.", "",
+          f"| benchmark | checker | solver pool | n | Lambda | licensed / attempted | CoT maj@{k} | USC (own n) | ESV v3 | judge-select | **CVS** | **CVS - maj@{k}** | CVS vs judge (better/worse, p) | pass@{k} | weak-vote share |",
           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 
     checkers = {ck for b in args.benchmarks for ck in common.checkers_in(b)}
@@ -177,7 +189,7 @@ def main():
                 continue
             lam = counts[b].lam("judge")
             pool = sorted({r["solver"] for r in rows}) if "solver" in rows[0] else []
-            weak = sum(1 for r in rows if A.BUCKETS.get(r["split"]) == "weak vote")
+            weak = sum(1 for row in rows if A.bucket(row["split"]) == "weak vote")
             d_cvs = (100.0 * acc["cvs"][0] / acc["cvs"][1]) - (100.0 * acc["maj"][0] / acc["maj"][1])
             mark = "**+%.1f**" % d_cvs if d_cvs > 0 else "%.1f" % d_cvs
             x = acc["_extra"]
@@ -190,7 +202,7 @@ def main():
                      f"| {pct(acc['maj'])} | {usc_s} | {pct(acc.get('esv3'))} "
                      f"| {pct(acc['judge'])} | **{pct(acc['cvs'])}** | {mark} "
                      f"| {x['cvs_better']}/{x['cvs_worse']}, p={pj:.3f} "
-                     f"| {pct(acc.get('pass4'))} | {100.0*weak/len(rows):.0f}% |")
+                     f"| {pct(acc.get('pass'))} | {100.0*weak/len(rows):.0f}% |")
     L += ["",
           "**USC caveat:** USC is skipped on gate-open instances in independent-checker",
           "records, so it is joined from each solver's own self-check file. JEEBench's",

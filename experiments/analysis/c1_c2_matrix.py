@@ -3,7 +3,7 @@
 Offline. Re-scores stored records only; no model calls. This script exists because the two
 conditions the paper rests on currently live in different files and are never shown together:
 
-  C1  headroom      pass@4(solver) > checker_alone.  Is there anything to harvest at all?
+  C1  headroom      pass@k(solver) > checker_alone.  Is there anything to harvest at all?
                     A checker that already solves above the pool's oracle ceiling cannot be
                     helped by ANY selector -- report and exclude.          (analysis/c1_map.py)
   C2  harvestable   Lambda > bar = rho(v_m)/rho(v_c).  Does Eq. (2) license abandoning the
@@ -19,7 +19,7 @@ one mistake to avoid:
      and Lambda needs more picks than one solver's half of a cell provides.
 
 A row is therefore one (benchmark, checker, split) with solvers POOLED, and C1 is carried as a
-count: `x/2` is how many of the two pool solvers satisfy C1 in that cell. The two can and do
+count: `x/N` is how many of the N pool solvers (common.POOL) satisfy C1 in that cell. The two can and do
 disagree (on GSM8K with gemma-3-12b-it, gemma-3-4b-it is out of scope while mistral-nemo is a
 crossover), so a single cell-level C1 label would have to misreport one of them.
 
@@ -53,15 +53,20 @@ import c1_map  # noqa: E402
 BENCHMARKS = ["gsm8k", "math500", "jeebench"]
 CHECKERS = ["llama-3.1-8b-instruct", "gemma-3-12b-it", "mistral-small-3.2-24b-instruct",
             "gemma-3-27b-it", "qwen3-14b", "gpt-oss-20b", "gpt-oss-120b"]
-SPLITS = ["3-1", "2-1-1", "2-2", "1-1-1-1", "ragged"]
-POOL = c1_map.POOL                      # the fixed two-solver pool; off-grid solvers are dropped
+POOL = c1_map.POOL                      # the fixed solver pool (common.POOL); off-grid solvers are dropped
+N = len(POOL)
+
+
+def splits():
+    """Every split pattern at the current k (common.K), strongest bucket first, then `ragged`."""
+    return A.split_order()
 REGIME_SHORT = {1: "vote", 2: "cross", 3: "out"}
 
 
 def c1_table():
-    """C1 per (benchmark, checker, solver), plus the per-cell `x/2` in-scope count.
+    """C1 per (benchmark, checker, solver), plus the per-cell `x/N` in-scope count.
 
-    Returns (per_solver, in_scope) where per_solver[(b, ck, s)] = (regime, checker_acc, maj4, pass4)
+    Returns (per_solver, in_scope) where per_solver[(b, ck, s)] = (regime, checker_acc, maj@k, pass@k)
     and in_scope[(b, ck)] = how many of the pool's solvers satisfy C1 (regime 1 or 2).
     """
     solvers = {}
@@ -81,7 +86,7 @@ def c1_table():
                 ss = solvers.get((b, s))
                 if not ss:
                     continue
-                acc, maj, p4 = cs["acc"], ss["maj4"], ss["pass4"]
+                acc, maj, p4 = cs["acc"], ss["maj"], ss["pass"]
                 regime = 1 if acc < maj else (2 if acc < p4 else 3)
                 per_solver[(b, ck, s)] = (regime, acc, maj, p4)
                 in_scope[(b, ck)] += int(regime in (1, 2))
@@ -128,13 +133,18 @@ def fmt_bar(bar):
     return "inf" if bar == math.inf else f"{bar:.2f}"
 
 
+def fmt_p(p):
+    """McNemar p, or '-' when the overturns hold no fix and no break (only wrong -> wrong swaps, common at k = 8)."""
+    return "-" if p is None else f"{p:.3f}"
+
+
 def row_line(b, ck, sp, scope, bk):
     pred = {None: "`undef`", True: "**act**", False: "forbid"}[bk["pred"]]
     outcome = "tie" if bk["net"] == 0 else ("helped" if bk["net"] > 0 else "hurt")
     hit = "-" if bk["pred"] is None or bk["net"] == 0 else \
         ("YES" if (bk["net"] > 0) == bk["pred"] else "NO")
-    return (f"| {b} | {ck} | {sp} | {scope}/2 | {bk['L']:.2f} | {fmt_bar(bk['bar'])} | {pred} "
-            f"| {bk['n']} | {bk['fix']} | {bk['brk']} | {bk['net']:+d} | {bk['p']:.3f} "
+    return (f"| {b} | {ck} | {sp} | {scope}/{N} | {bk['L']:.2f} | {fmt_bar(bk['bar'])} | {pred} "
+            f"| {bk['n']} | {bk['fix']} | {bk['brk']} | {bk['net']:+d} | {fmt_p(bk['p'])} "
             f"| {outcome} | {hit} |")
 
 
@@ -150,16 +160,19 @@ def main(argv=None):
                     help="also refit the bar and Lambda within each solver and report how many "
                          "licensing decisions flip (sensitivity analysis, not the primary fit)")
     ap.add_argument("--out", default=None)
+    A.common.add_k_arg(ap)
     a = ap.parse_args(argv)
-    out = Path(a.out) if a.out else A.RESULTS / "audit" / "c1_c2_matrix.md"
+    A.common.set_k(a.k)
+    k = A.common.K
+    out = Path(a.out) if a.out else A.RESULTS / "audit" / f"c1_c2_matrix{A.common.k_suffix()}.md"
 
     per_solver, in_scope = c1_table()
 
-    doc = [__doc__.strip(), "", "---", "",
+    doc = [__doc__.strip(), "", "---", "", f"Sample budget k = {k}.", "",
            "## 1. How to read a row", "",
-           "- **C1 in scope `x/2`** -- how many of the two pool solvers "
-           f"({', '.join(POOL)}) have `pass@4 > checker_alone` in this cell. `0/2` means even a",
-           "  perfect selector loses to simply asking the checker; `2/2` means both solvers have",
+           f"- **C1 in scope `x/{N}`** -- how many of the {N} pool solvers "
+           f"({', '.join(POOL)}) have `pass@{k} > checker_alone` in this cell. `0/{N}` means even a",
+           f"  perfect selector loses to simply asking the checker; `{N}/{N}` means every solver has",
            "  headroom. The per-solver regimes behind the count are in Section 5 and in `c1_map.md`.",
            "- **L(dev), bar(dev)** -- Lambda of judge-select's *selection* and the split-conditioned",
            "  bar, both fitted on dev pairs only (pair_id < 60), solvers pooled.",
@@ -178,7 +191,7 @@ def main(argv=None):
             if not dev or not test:
                 continue
             got = False
-            for sp in SPLITS:
+            for sp in splits():
                 bk = bucket(dev, test, sp)
                 if bk is None:
                     continue
@@ -196,7 +209,7 @@ def main(argv=None):
     doc += [row_line(*r) for r in head] or ["| - | - | - | - | - | - | - | - | - | - | - | - | - | - |"]
     doc += ["", "## 3. The full matrix, all cells", "",
             f"All {len(cells)} cells, {len(rows)} buckets. The out-of-scope majority is kept in",
-            "view deliberately: a `0/2` row that still shows `act` and a positive net is selection",
+            f"view deliberately: a `0/{N}` row that still shows `act` and a positive net is selection",
             "working where it cannot pay, which is the scissors finding rather than a defect.", "",
             HEADER, RULE]
     doc += [row_line(*r) for r in rows]
@@ -206,8 +219,7 @@ def main(argv=None):
     for b, ck, sp, scope, bk in rows:
         if bk["pred"] is None:
             continue
-        k = (scope, bk["pred"])
-        c = cross[k]
+        c = cross[(scope, bk["pred"])]
         c["n"] += 1
         c["net"] += bk["net"]
         c["helped" if bk["net"] > 0 else "hurt" if bk["net"] < 0 else "tie"] += 1
@@ -216,20 +228,20 @@ def main(argv=None):
             "then did. `undef` buckets are excluded.", "",
             "| C1 in scope | C2 | buckets | helped | hurt | tie | total net |",
             "|---|---|---|---|---|---|---|"]
-    for scope in (2, 1, 0):
+    for scope in range(N, -1, -1):
         for pred in (True, False):
             c = cross.get((scope, pred))
             if not c:
                 continue
-            doc.append(f"| {scope}/2 | {'act' if pred else 'forbid'} | {c['n']} | {c['helped']} "
+            doc.append(f"| {scope}/{N} | {'act' if pred else 'forbid'} | {c['n']} | {c['helped']} "
                        f"| {c['hurt']} | {c['tie']} | {c['net']:+d} |")
 
-    # ---- Section 5: the per-solver C1 detail the x/2 count compresses
-    doc += ["", "## 5. The C1 detail behind `x/2`", "",
-            "`vote` = checker solves below maj@4 (the weak-checker rescue), `cross` = between maj@4",
-            "and pass@4, `out` = at or above pass@4.", "",
-            "| benchmark | checker | checker solves | " + " | ".join(f"{s} (maj@4 / pass@4)" for s in POOL)
-            + " | x/2 |", "|---|---|---|" + "---|" * (len(POOL) + 1)]
+    # ---- Section 5: the per-solver C1 detail the x/N count compresses
+    doc += ["", f"## 5. The C1 detail behind `x/{N}`", "",
+            f"`vote` = checker solves below maj@{k} (the weak-checker rescue), `cross` = between maj@{k}",
+            f"and pass@{k}, `out` = at or above pass@{k}.", "",
+            "| benchmark | checker | checker solves | " + " | ".join(f"{s} (maj@{k} / pass@{k})" for s in POOL)
+            + f" | x/{N} |", "|---|---|---|" + "---|" * (len(POOL) + 1)]
     for b, ck, scope in cells:
         acc = next((v[1] for k, v in per_solver.items() if k[:2] == (b, ck)), None)
         cellstr = []
@@ -237,7 +249,7 @@ def main(argv=None):
             v = per_solver.get((b, ck, s))
             cellstr.append("-" if not v else
                            f"{REGIME_SHORT[v[0]]} ({v[2]:.1f} / {v[3]:.1f})")
-        doc.append(f"| {b} | {ck} | {acc:.1f}% | " + " | ".join(cellstr) + f" | {scope}/2 |")
+        doc.append(f"| {b} | {ck} | {acc:.1f}% | " + " | ".join(cellstr) + f" | {scope}/{N} |")
 
     # ---- Section 6: solver pooling sensitivity
     if a.per_solver:
@@ -258,7 +270,7 @@ def main(argv=None):
                     dev, test = scored_rows(b, ck, s)
                     if not dev or not test:
                         continue
-                    for sp in SPLITS:
+                    for sp in splits():
                         bk = bucket(dev, test, sp)
                         if bk is None:
                             continue

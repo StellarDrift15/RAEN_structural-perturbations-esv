@@ -9,11 +9,12 @@ No model calls. Every number comes from the `usage` field stored on each call, w
 all 50,668 of them, so the table regenerates offline from the records.
 
 Arms, and which calls each is charged for:
-  CoT maj@4        the 4 solver samples. The baseline every other arm is measured against.
-  USC              maj@4 + 1 checker call on gate-open instances (read from the solver's own
+  CoT maj@k        the first k solver samples (k = common.K, default 8; --k 4 for the original budget).
+                   The baseline every other arm is measured against.
+  USC              maj@k + 1 checker call on gate-open instances (read from the solver's own
                    self-verify record, because cross-checker files deliberately skip USC).
-  ESV v3           maj@4 + 1 checker call on gate-open instances.
-  judge-select     maj@4 + 1 checker call on gate-open instances.
+  ESV v3           maj@k + 1 checker call on gate-open instances.
+  judge-select     maj@k + 1 checker call on gate-open instances.
   CVS              identical to judge-select: Eq. (2) is applied offline to picks already made, so
                    the gate costs nothing. This is the point of the method and the row proves it.
   checker alone    the checker answering each problem directly, once. No solver calls at all.
@@ -51,6 +52,11 @@ PRICES = {
     "qwen/qwen3-14b":                           (0.00000012,  0.00000024),
     "openai/gpt-oss-20b":                       (0.00000003,  0.00000013),
     "openai/gpt-oss-120b":                      (0.00000009,  0.00000036),
+    # Solvers added to the pool on 2026-12-21, priced that day.
+    "ibm-granite/granite-4.2-8b":               (0.00000006,  0.00000015),
+    "microsoft/phi-4":                          (0.00000007,  0.00000014),
+    # Checker slot 7, first run 2026-12-22; list price from RUN_PLAN's checker table.
+    "meta-llama/llama-3.3-70b-instruct":        (0.00000059,  0.00000079),
 }
 PRICE_DATE = "2026-12-17"
 
@@ -67,7 +73,7 @@ def price(call) -> float:
 
 
 def solver_cost(benchmark):
-    """Dollars and tokens for the 4 CoT samples, per (solver, instance)."""
+    """Dollars and tokens for the first k CoT samples, per (solver, instance)."""
     out = {}
     for solver in common.solvers_sampled(benchmark):
         path = common.records_path(solver, benchmark)
@@ -75,7 +81,9 @@ def solver_cost(benchmark):
             continue
         doc = json.loads(path.read_text(encoding="utf-8"))
         for iid, inst in doc.get("instances", {}).items():
-            cot = (inst.get("samples") or {}).get("cot") or []
+            cot = common.first_k((inst.get("samples") or {}).get("cot"))
+            if cot is None:
+                continue
             out[(solver, iid)] = (sum(price(c) for c in cot),
                                   sum((c.get("usage") or {}).get("total_tokens", 0) for c in cot))
     return out
@@ -85,9 +93,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--benchmarks", nargs="*", default=["gsm8k", "math500", "jeebench"])
     ap.add_argument("--out", default=None, help="write the table here instead of stdout")
+    common.add_k_arg(ap)
     args = ap.parse_args()
+    common.set_k(args.k)
+    maj = f"maj@{common.K}"
 
-    doc = [f"# Cost per 1,000 instances (USD, OpenRouter list prices as of {PRICE_DATE})", "",
+    doc = [f"# Cost per 1,000 instances (USD, OpenRouter list prices as of {PRICE_DATE}; k = {common.K})", "",
            "`CVS` is charged exactly what judge-select is charged: the threshold is applied offline to",
            "picks already made, so the gate itself costs nothing. `checker alone` buys no solver samples.",
            "Every figure is an upper bound: a provider routing to a cheaper endpoint pays less.", ""]
@@ -114,7 +125,7 @@ def main():
                         continue
                     inst_seen.add(key)
                     base, _ = solver[key]
-                    agg["maj@4"] += base
+                    agg[maj] += base
                     methods = inst.get("methods") or {}
                     if (methods.get("esv3") or {}).get("decision") != "unanimous":
                         gate_open += 1
@@ -134,12 +145,12 @@ def main():
                 per = [sum(price(s) for s in (a.get("samples") or [])) for a in adoc.values()]
                 alone = (sum(per) / len(per)) if per else None
             rows.append((checker, n, gate_open / n,
-                         1000 * agg["maj@4"] / n, 1000 * agg["USC"] / n,
+                         1000 * agg[maj] / n, 1000 * agg["USC"] / n,
                          1000 * agg["ESV v3"] / n, 1000 * agg["judge-select"] / n,
                          None if alone is None else 1000 * alone))
 
         doc += [f"## {benchmark}", "",
-                "| checker | n | gate open | maj@4 | USC | ESV v3 | judge-select / **CVS** | **checker alone** |",
+                f"| checker | n | gate open | {maj} | USC | ESV v3 | judge-select / **CVS** | **checker alone** |",
                 "|---|---|---|---|---|---|---|---|"]
         for ck, n, go, m, u, e, j, a in sorted(rows):
             alone_cell = "-" if a is None else f"**${a:.2f}**"

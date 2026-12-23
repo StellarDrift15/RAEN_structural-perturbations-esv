@@ -20,13 +20,13 @@ It settles two questions the verification results cannot settle on their own:
 Compute note: with --samples 1 this is ONE call per instance at temperature 0, which is cheaper than
 any verification arm. --samples 4 gives a maj@k comparison at compute matched to the solvers.
 
-Outputs: results/<benchmark>/<checker-slug>/checker_alone.json
+Outputs: results/<benchmark>/checkers/<checker-slug>/checker_alone.json (k = 1), checker_alone.s<k>.json (--samples k)
 Analysis: python experiments/analyze_checker_alone.py --benchmark <name>
 
 Run (from the repo root):
   python experiments/run_checker_alone.py --benchmark gsm8k --limit-pairs 2     # smoke test, 4 calls
   python experiments/run_checker_alone.py --benchmark gsm8k                     # full run (resumes)
-  python experiments/run_checker_alone.py --benchmark gsm8k --samples 4         # maj@4 variant
+  python experiments/run/run_checker_alone.py --benchmark gsm8k --samples 8     # maj@8 variant (compute-matched to k = 8)
 """
 
 import argparse
@@ -85,9 +85,9 @@ def dataset_ref() -> str:
 
 
 def run_checker(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str, Any]:
-    path = common.checker_alone_path(model)
+    path = common.checker_alone_path(model, samples=args.samples)
     if args.no_resume and path.exists():  # never silently discard a finished run
-        backup = path.with_name(f"checker_alone.backup-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        backup = path.with_name(f"{path.stem}.backup-{time.strftime('%Y%m%d-%H%M%S')}.json")
         path.replace(backup)
         print(f"  --no-resume: previous results moved to {backup}")
     saved = {} if args.no_resume else (load_json(path, {}) or {}).get("instances", {})
@@ -105,7 +105,10 @@ def run_checker(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[s
         old = saved.get(inst["instance_id"])
         reusable = (old and old.get("version") == CHECKER_ALONE_VERSION and old.get("model") == model
                     and old.get("gold") == inst["gold"] and len(old.get("samples", [])) == args.samples
-                    and all(s.get("max_tokens") in (None, max_tokens) for s in old["samples"] if s))
+                    # call_stage retries a truncated reply at up to 2x the cap and records that cap, so a
+                    # sample at 2x is the SAME configuration. Accepting only 1x discarded all k samples of
+                    # any instance with one retried reply on every resume, re-buying them each time.
+                    and all(s.get("max_tokens") in (None, max_tokens, 2 * max_tokens) for s in old["samples"] if s))
         records[inst["instance_id"]] = old if reusable else {
             **{k: v for k, v in inst.items() if k not in ("question", "format_note")},
             "model": model, "version": CHECKER_ALONE_VERSION, "samples": [None] * args.samples,
@@ -206,7 +209,8 @@ def main(argv: Optional[List[str]] = None, client=None) -> int:
     if rm.STOP.is_set():
         print("\nStopped: the API key was rejected (401/expired). Fix the key and rerun to resume.")
         return 1
-    print(f"\nDone. Next: python experiments/analyze_checker_alone.py --benchmark {common.BENCHMARK}")
+    print(f"\nDone. Next: python experiments/analysis/analyze_checker_alone.py --benchmark {common.BENCHMARK}"
+          + (f" --samples {args.samples}" if args.samples != 1 else ""))
     return 0
 
 

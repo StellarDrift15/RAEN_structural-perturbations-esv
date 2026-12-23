@@ -40,7 +40,6 @@ _EXP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(_EXP / "src"), str(_EXP / "run"), str(Path(__file__).resolve().parent)]
 import audit_eq2 as A  # noqa: E402
 
-SPLITS = ["3-1", "2-1-1", "2-2", "1-1-1-1", "ragged"]
 CHECKERS = ["llama-3.1-8b-instruct", "gemma-3-12b-it", "mistral-small-3.2-24b-instruct",
             "gemma-3-27b-it", "qwen3-14b", "gpt-oss-20b", "gpt-oss-120b"]
 BENCHMARKS = ["gsm8k", "math500", "jeebench"]
@@ -79,7 +78,7 @@ def cluster_bootstrap(buckets, pair_universe, resamples, seed):
     so what is being resampled is the outcome it is scored against, not the rule.
     """
     rng = random.Random(seed)
-    sig = {id(b): b["p"] < 0.05 for b in buckets}
+    sig = {id(b): b["p"] is not None and b["p"] < 0.05 for b in buckets}  # None: no fix/break
     stats = defaultdict(list)
     for _ in range(resamples):
         draw = {bench: Counter(rng.choices(pairs, k=len(pairs)))
@@ -147,12 +146,16 @@ def main(argv=None):
                     help="cluster-bootstrap resamples over source problems (0 disables)")
     ap.add_argument("--seed", type=int, default=2026, help="bootstrap seed")
     ap.add_argument("--out", default=None)
+    A.common.add_k_arg(ap)
     a = ap.parse_args(argv)
+    A.common.set_k(a.k)
+    budget = A.common.K
     out = Path(a.out) if a.out else A.RESULTS / "audit" / (
-        "predict_vs_outcome.md" if a.shrinkage == "none" else f"predict_vs_outcome.{a.shrinkage}.md")
+        ("predict_vs_outcome" if a.shrinkage == "none" else f"predict_vs_outcome.{a.shrinkage}")
+        + f"{A.common.k_suffix()}.md")
 
     doc = [__doc__.strip(), "",
-           f"**Bar estimator: `{a.shrinkage}`**"
+           f"**Sample budget k = {budget}. Bar estimator: `{a.shrinkage}`**"
            + ("  (the pre-registered primary fit)" if a.shrinkage == "none"
               else "  (SENSITIVITY ANALYSIS -- not the primary result)"), "",
            "## Per-bucket prediction (fit on dev pairs, scored on test pairs)", "",
@@ -177,7 +180,7 @@ def main(argv=None):
             if L is None:
                 continue
             cell_pred = False
-            for sp in SPLITS:
+            for sp in A.split_order():  # every split at k = common.K (--k), then ragged
                 bar = bar_jeffreys(cdev, sp) if a.shrinkage == "jeffreys" else cdev.bar_split(sp)
                 n, fix, brk, contrib = overturns(test, sp)
                 if bar is None or n == 0:
@@ -186,7 +189,7 @@ def main(argv=None):
                 if bar == math.inf:  # division by zero in the dev fit, not a forbid
                     undef += 1
                     doc.append(f"| {bench} | {ck} | {sp} | {L:.2f} | inf | `undef` | {n} | {fix} | {brk} | "
-                               f"{net:+d} (p={p:.3f}) | {'helped' if net > 0 else 'hurt' if net else 'tie'} | - |")
+                               f"{net:+d} (p={'-' if p is None else f'{p:.3f}'}) | {'helped' if net > 0 else 'hurt' if net else 'tie'} | - |")
                     continue
                 pred = L > bar
                 cell_pred = cell_pred or pred
@@ -197,7 +200,7 @@ def main(argv=None):
                                     contrib=contrib))
                 doc.append(f"| {bench} | {ck} | {sp} | {L:.2f} | {bar:.2f} | "
                            f"{'**act**' if pred else 'forbid'} | {n} | {fix} | {brk} | "
-                           f"{net:+d} (p={p:.3f}) | {verdict} | "
+                           f"{net:+d} (p={'-' if p is None else f'{p:.3f}'}) | {verdict} | "
                            f"{'-' if hit is None else ('YES' if hit else 'NO')} |")
             cells.append((bench, ck, L, cell_pred, dev, test, cdev))
             # The same frozen pairs are read by every checker, so the universe is a property of the
@@ -266,8 +269,8 @@ def main(argv=None):
     doc += ["### Misses, by cause", "", "| benchmark | checker | split | predicted | L/bar | net | p |", "|---|---|---|---|---|---|---|"]
     for b in sorted((b for b in dec if not b["hit"]), key=lambda b: b["p"]):
         doc.append(f"| {b['bench']} | {b['ck']} | {b['split']} | {'act' if b['pred'] else 'forbid'} | "
-                   f"{b['L'] / b['bar']:.2f}x | {b['net']:+d} | {b['p']:.3f} |")
-    near = [b for b in dec if 0.5 <= b["L"] / b["bar"] <= 2.0]
+                   f"{'inf' if b['bar'] == 0 else format(b['L'] / b['bar'], '.2f')}x | {b['net']:+d} | {b['p']:.3f} |")  # bar 0: thin split at k = 8
+    near = [b for b in dec if b["bar"] > 0 and 0.5 <= b["L"] / b["bar"] <= 2.0]  # bar 0 = infinitely far
     doc += ["", f"Within 2x of the threshold: {pct(sum(b['hit'] for b in near), len(near))}. "
                 f"Beyond it: {pct(sum(b['hit'] for b in dec if b not in near), len([b for b in dec if b not in near]))}. "
                 "The rule is reliable away from its own boundary and unreliable at it, which is what two "
@@ -275,8 +278,8 @@ def main(argv=None):
 
     doc += ["## Per-cell prediction: will CVS beat majority voting on test pairs?", "",
             "Predicted YES where the dev-fitted gate licenses at least one vote split that actually",
-            "occurs. Outcome is frozen-mode CVS vs CoT maj@4 on test pairs only.", "",
-            "| benchmark | checker | L(dev) | PREDICTED | CVS | maj@4 | delta | McNemar p | hit? |",
+            f"occurs. Outcome is frozen-mode CVS vs CoT maj@{budget} on test pairs only.", "",
+            f"| benchmark | checker | L(dev) | PREDICTED | CVS | maj@{budget} | delta | McNemar p | hit? |",
             "|---|---|---|---|---|---|---|---|---|"]
     ch = ct = 0
     A.LAMBDA_MODE = "pooled"

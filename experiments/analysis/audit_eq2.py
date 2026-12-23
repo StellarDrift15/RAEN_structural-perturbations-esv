@@ -15,6 +15,10 @@ Everything is fitted PER BENCHMARK, because the bar differs by an order of magni
 (a 3-1 majority is worth ~44x on GSM8K and ~3.6x on JEEBench). Pooled figures are reported as a
 diagnostic only, never used to decide.
 
+The sample budget k (--k, default common.K = 8) picks which verification files are read: k = 4 reads the original
+<checker>.json records, k = 8 the <checker>.k8.json ones. Vote splits and their strong / moderate / weak buckets are
+defined for any k in common.vote_split / common.vote_bucket (k = 4 reproduces 3-1 / 2-1-1 / 2-2 + 1-1-1-1).
+
 Three fitting modes:
 
   all     fit on every pair, decide every pair      (in-sample upper bound; cannot fail)
@@ -45,15 +49,26 @@ import common  # noqa: E402
 RESULTS = common.RESULTS_ROOT
 DEV_MAX_PAIR = 60
 BOOTSTRAP = 2000
-BUCKETS = {"3-1": "strong vote", "2-1-1": "moderate vote", "2-2": "weak vote", "1-1-1-1": "weak vote"}
 BUCKET_ORDER = ["strong vote", "moderate vote", "weak vote", "ragged"]
-SPLIT_ORDER = ["3-1", "2-1-1", "2-2", "1-1-1-1", "ragged"]
 ARMS = ("esv3", "judge")
 
 
+def bucket(split: str) -> str:
+    """strong / moderate / weak vote, or ragged, at the current k (common.vote_bucket)."""
+    return common.vote_bucket(split)
+
+
+def split_order() -> List[str]:
+    """Every split pattern at the current k, strongest bucket first, then `ragged`."""
+    return common.split_patterns() + ["ragged"]
+
+
+def maj_label() -> str:
+    return f"maj@{common.K}"
+
+
 def split_label(cands: Sequence[Dict[str, Any]]) -> str:
-    votes = sorted((c["votes"] for c in cands), reverse=True)
-    return "-".join(str(v) for v in votes) if sum(votes) == 4 else "ragged"
+    return common.vote_split([c["votes"] for c in cands])
 
 
 def evidence_config(check: Optional[Dict[str, Any]]) -> str:
@@ -325,11 +340,11 @@ def pct(n: int, d: int) -> str:
 
 def corpus_section(rows: List[Dict[str, Any]]) -> str:
     out = []
-    for split in SPLIT_ORDER:
+    for split in split_order():
         sub = [r for r in rows if r["gate_open"] and r["split"] == split]
         if sub:
             dev = sum(1 for r in sub if r["pair_id"] < DEV_MAX_PAIR)
-            out.append([split, BUCKETS.get(split, "ragged"), dev, len(sub) - dev, len(sub)])
+            out.append([split, bucket(split), dev, len(sub) - dev, len(sub)])
     closed = sum(1 for r in rows if not r["gate_open"])
     return (table(["vote split", "bucket", "dev (<60)", "test (>=60)", "total"], out) +
             f"\n\nGate closed (unanimous, no call): {closed}. Gate open: {len(rows) - closed}.")
@@ -339,9 +354,9 @@ def bar_section(rows: List[Dict[str, Any]]) -> str:
     dev, test, allc = (fit([r for r in rows if r["pair_id"] < DEV_MAX_PAIR]),
                        fit([r for r in rows if r["pair_id"] >= DEV_MAX_PAIR]), fit(rows))
     out = []
-    for split in SPLIT_ORDER:
+    for split in split_order():
         if allc.maj_split[split][1]:
-            out.append([split, BUCKETS.get(split, "ragged"), fmt(dev.bar_split(split)),
+            out.append([split, bucket(split), fmt(dev.bar_split(split)),
                         fmt(test.bar_split(split)), fmt(allc.bar_split(split)),
                         f"{allc.maj_split[split][0]}/{allc.maj_split[split][1]}",
                         f"{allc.chal_split[split][0]}/{allc.chal_split[split][1]}"])
@@ -350,9 +365,17 @@ def bar_section(rows: List[Dict[str, Any]]) -> str:
     b = table(["to lift...", "bar (dev fit)", "bar (test fit)", "bar (all fit)"],
               [[f"{vc}-vote over a {vm}-vote majority", fmt(dev.bar_votes(vm, vc)),
                 fmt(test.bar_votes(vm, vc)), fmt(allc.bar_votes(vm, vc))]
-               for vm, vc in ((3, 1), (2, 1), (3, 2))])
+               for vm, vc in vote_pairs()])
     return ("**Conditioned on the split pattern** (Table 9 convention):\n\n" + a +
             "\n\n**Conditioned on vote count alone** (Fig. 2 convention):\n\n" + b)
+
+
+def vote_pairs() -> List[Tuple[int, int]]:
+    """(majority votes, challenger votes) classes for the vote-count bar: k - 1 >= vm > vc >= 1. bar_votes compares
+    the two vote-count classes across instances, so a pair need not co-occur in one instance (k = 4: (3, 2)).
+    k = 4 gives the original (3, 1), (3, 2), (2, 1)."""
+    k = common.K
+    return [(vm, vc) for vm in range(k - 1, 1, -1) for vc in range(1, vm)]
 
 
 def lambda_section(rows: List[Dict[str, Any]]) -> str:
@@ -392,17 +415,17 @@ def licensing_section(rows: List[Dict[str, Any]], arm: str, bar_mode: str, mode:
             lic, _, _ = licensed(r, fits[key(r)], arm, bar_mode)
             if lic is None or r.get(correct_key) is None:
                 continue
-            cell = cells[(BUCKETS.get(r["split"], "ragged"), lic)]
+            cell = cells[(bucket(r["split"]), lic)]
             cell[0] += 1
             got, was = bool(r[correct_key]), r["correct"][r["maj"]]
             cell[1] += int(got and not was)
             cell[2] += int(was and not got)
     out = []
-    for bucket in BUCKET_ORDER:
+    for bkt in BUCKET_ORDER:
         for lic in (True, False):
-            n, f, b = cells[(bucket, lic)]
+            n, f, b = cells[(bkt, lic)]
             if n:
-                out.append([bucket, "licensed" if lic else "NOT licensed", n, f, b, f"{f - b:+d}",
+                out.append([bkt, "licensed" if lic else "NOT licensed", n, f, b, f"{f - b:+d}",
                             fmt(mcnemar_exact(f, b), 3)])
     for lic, label in ((True, "licensed"), (False, "NOT licensed")):
         n, f, b = [sum(cells[(k, lic)][i] for k in BUCKET_ORDER) for i in range(3)]
@@ -427,7 +450,7 @@ def config_section(rows: List[Dict[str, Any]], arm: str = "esv3") -> str:
 
 
 def accuracy_section(scored: List[Dict[str, Any]]) -> str:
-    arms = [("CoT maj@4", lambda r: r["correct"][r["maj"]]),
+    arms = [(f"CoT {maj_label()}", lambda r: r["correct"][r["maj"]]),
             ("Universal Self-Consistency", lambda r: r["usc_correct"]),
             ("ESV v3 (strict SOUND)", lambda r: r["esv3_correct"]),
             ("Judge-select", lambda r: r["judge_correct"]),
@@ -444,10 +467,10 @@ def accuracy_section(scored: List[Dict[str, Any]]) -> str:
         fx, bk, p = paired(pr, "a", "b")
         out.append([name, pct(sum(1 for a, _ in usable if a), len(usable)), fx, bk,
                     f"{fx - bk:+d}", fmt(p, 3)])
-    a = table(["arm", "accuracy", "fixes vs maj@4", "breaks vs maj@4", "net", "McNemar p"], out)
+    a = table(["arm", "accuracy", f"fixes vs {maj_label()}", f"breaks vs {maj_label()}", "net", "McNemar p"], out)
     h = []
     for name, f in avail:
-        if name in ("CoT maj@4", "CVS (licensed selection)"):
+        if name in (f"CoT {maj_label()}", "CVS (licensed selection)"):
             continue
         pr = [{"a": r["cvs_correct"], "b": f(r)} for r in scored]
         fx, bk, p = paired(pr, "a", "b")
@@ -459,7 +482,7 @@ def accuracy_section(scored: List[Dict[str, Any]]) -> str:
 
 def report(benchmarks: List[str], checker: str, bar_mode: str) -> str:
     pooled: List[Dict[str, Any]] = []
-    doc = [f"# Eq. (2) audit (checker `{checker}`, bar conditioned on {bar_mode})", "",
+    doc = [f"# Eq. (2) audit (checker `{checker}`, k = {common.K}, bar conditioned on {bar_mode})", "",
            "Offline re-scoring of stored records; no model calls. Dev pairs are < "
            f"{DEV_MAX_PAIR}, test pairs >= {DEV_MAX_PAIR}. Every fit is **per benchmark**.", ""]
     for b in benchmarks:
@@ -502,6 +525,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--benchmarks", nargs="+", default=["gsm8k", "math500", "jeebench"])
     ap.add_argument("--checker", default="gpt-oss-120b")
+    common.add_k_arg(ap)
     ap.add_argument("--bar-mode", choices=["split", "votes"], default="split")
     ap.add_argument("--lambda-mode", choices=["pooled", "split"], default="pooled",
                     help="pooled: one Lambda per checker (original). split: condition Lambda on the "
@@ -509,9 +533,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "stratum holds fewer than %d picks." % MIN_STRATUM_PICKS)
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
+    common.set_k(a.k)
     global LAMBDA_MODE
     LAMBDA_MODE = a.lambda_mode
-    dest = Path(a.out) if a.out else RESULTS / "audit" / f"audit_eq2.{a.checker}.{a.bar_mode}.md"
+    dest = Path(a.out) if a.out else RESULTS / "audit" / f"audit_eq2.{a.checker}.{a.bar_mode}{common.k_suffix()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(report(a.benchmarks, a.checker, a.bar_mode), encoding="utf-8")
     print(f"wrote {dest}")

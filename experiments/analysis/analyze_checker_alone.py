@@ -44,8 +44,8 @@ def pct(n: int, d: int) -> str:
     return f"{n}/{d} ({100 * n / d:.1f}%)" if d else "-"
 
 
-def load_alone(checker: str) -> Dict[str, Dict[str, Any]]:
-    path = common.checker_alone_path(checker)
+def load_alone(checker: str, samples: int = 1) -> Dict[str, Dict[str, Any]]:
+    path = common.checker_alone_path(checker, samples=samples)
     blob = load_json(path, None)
     if not blob:
         raise SystemExit(f"ERROR: no checker-alone records at {path}. Run run_checker_alone.py first.")
@@ -76,8 +76,8 @@ def accuracy_section(alone: Dict[str, Dict[str, Any]], solvers: List[str], check
         p4 = sum(1 for i in ids if any(c.get("correct") for c in esv[i].get("candidates") or []))
         e3 = sum(1 for i in ids if (esv[i]["methods"].get("esv3") or {}).get("final_correct"))
         js = [i for i in ids if "judge_select" in esv[i].get("methods", {})]
-        rows += [[f"CoT maj@4", solver, pct(maj, len(ids))],
-                 [f"CoT pass@4 (oracle)", solver, pct(p4, len(ids))],
+        rows += [[f"CoT maj@{common.K}", solver, pct(maj, len(ids))],
+                 [f"CoT pass@{common.K} (oracle)", solver, pct(p4, len(ids))],
                  [f"ESV v3", f"{solver} + {checker}", pct(e3, len(ids))]]
         if js:
             rows.append(["Judge-select", f"{solver} + {checker}",
@@ -130,11 +130,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--checker", default="openai/gpt-oss-120b")
     ap.add_argument("--solvers", nargs="+", default=None,
                     help="default: every solver folder that has ESV records for this checker")
+    ap.add_argument("--samples", type=int, default=1,
+                    help="which checker-alone run to read: 1 = checker_alone.json, k = the maj@k run (checker_alone.s<k>.json)")
     ap.add_argument("--out", default=None)
+    common.add_k_arg(ap)
     a = ap.parse_args(argv)
     common.select_benchmark(a.benchmark)
+    common.set_k(a.k)
 
-    alone = load_alone(a.checker)
+    alone = load_alone(a.checker, a.samples)
     solvers = a.solvers
     if not solvers:
         slug = model_slug(a.checker)
@@ -144,7 +148,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     doc = [f"# Checker-alone baseline ({a.checker}, {a.benchmark})", "",
            f"Checker-alone instances scored: {sum(1 for r in alone.values() if r.get('final_correct') is not None)}"
-           f" of {len(alone)}. Samples per instance: {load_json(common.checker_alone_path(a.checker), {}).get('metadata', {}).get('samples')}.", "",
+           f" of {len(alone)}. Samples per instance: {load_json(common.checker_alone_path(a.checker, samples=a.samples), {}).get('metadata', {}).get('samples')}.", "",
            "## 1. Accuracy: is selection doing any work?", "",
            "If `checker alone` matches or beats `ESV v3` and `judge-select` on the same instances, the "
            "verification arms are not buying anything that solving unaided does not already buy.", "",
@@ -155,7 +159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
            "it means the pick is being driven by the checker's own solution.", "",
            match_section(alone, solvers, a.checker), ""]
     text = "\n".join(doc)
-    dest = Path(a.out) if a.out else common.analysis_dir() / f"checker_alone.{model_slug(a.checker)}.md"
+    dest = Path(a.out) if a.out else common.analysis_dir() / f"checker_alone.{model_slug(a.checker)}{'' if a.samples == 1 else f'.s{a.samples}'}{common.k_suffix()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(text, encoding="utf-8")
     print(text)

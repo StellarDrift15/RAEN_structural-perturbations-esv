@@ -4,7 +4,7 @@ Adapted from pilot_experiment/src/methods/esv.py so that every stage of this exp
 Direct QA, CoT, ESV) parses and scores answers with one implementation.
 
 Differences from the pilot that matter for the results:
-  - call_stage takes a temperature and a seed, so the n = 4 initial solves are genuinely different samples.
+  - call_stage takes a temperature and a seed, so the k initial solves (common.K, default 8) are genuinely different samples.
   - Scoring is type-aware: MCQ / MCQ(multiple) exact option set, Integer exact, Numeric within 0.01 (JEE Advanced
     numeric answers are graded to two decimal places).
 """
@@ -77,11 +77,17 @@ def select_benchmark(name: str) -> None:
 # cell and a checker in another: the older flat results/<benchmark>/<model>/ could not say which, and
 # collided whenever a model played both parts.
 #
-#   results/<benchmark>/solvers/<solver>/records.json          4 CoT + 4 DQA samples   (run_methods.py)
-#   results/<benchmark>/verification/<solver>/<checker>.json    ESV v3 + judge-select   (run_esv3.py)
-#   results/<benchmark>/verification/<solver>/self.json         the self-check condition, and the only
+#   results/<benchmark>/solvers/<solver>/records.json          k CoT + k DQA samples   (run_methods.py)
+#   results/<benchmark>/verification/<solver>/<checker>.json    ESV v3 + judge-select at k = 4
+#   results/<benchmark>/verification/<solver>/<checker>.k8.json the same at k = 8       (run_esv3.py)
+#   results/<benchmark>/verification/<solver>/self[.k8].json    the self-check condition, and the only
 #                                                               place the USC arm is measured
-#   results/<benchmark>/checkers/<checker>/checker_alone.json   the checker solving alone
+#
+# Verification records depend on k (the candidates are the distinct answers among the first k samples),
+# so each k has its own file. k = REFERENCE_K keeps the original, unsuffixed name, so every k = 4 record
+# written before k = 8 existed is still found where it always was and is never overwritten.
+#   results/<benchmark>/checkers/<checker>/checker_alone.json   the checker solving alone (k = 1)
+#   results/<benchmark>/checkers/<checker>/checker_alone.s8.json  ... maj@8 variant (--samples 8)
 #   results/<benchmark>/analysis/                               per-benchmark reports
 #   results/audit/                                              cross-benchmark analysis
 #   results/archive/                                            superseded outputs, kept for provenance
@@ -114,26 +120,46 @@ def verification_dir(solver: str, benchmark: Optional[str] = None) -> Path:
     return verification_root(benchmark) / model_slug(solver)
 
 
-def verification_path(solver: str, checker: Optional[str] = None, benchmark: Optional[str] = None) -> Path:
-    """The record for one (solver, checker) cell. checker=None is the self-check condition."""
+def k_suffix(k: Optional[int] = None) -> str:
+    """'' for the reference budget (k = 4, the original file names), '.k<k>' otherwise."""
+    k = K if k is None else k
+    return "" if k == REFERENCE_K else f".k{k}"
+
+
+# Slugs contain dots (mistral-small-3.2-24b-instruct), so only a trailing `.k<digits>` is a budget suffix.
+_VERIFICATION_NAME = re.compile(r"^(?P<name>.+?)(?:\.k(?P<k>\d+))?$")
+
+
+def parse_verification_name(path: Path) -> Tuple[str, int]:
+    """(checker slug or 'self', k) for a verification record's file name."""
+    m = _VERIFICATION_NAME.match(path.stem)
+    return m.group("name"), int(m.group("k") or REFERENCE_K)
+
+
+def verification_path(solver: str, checker: Optional[str] = None, benchmark: Optional[str] = None,
+                      k: Optional[int] = None) -> Path:
+    """The record for one (solver, checker) cell at sample budget k (default common.K). checker=None is the
+    self-check condition."""
     name = model_slug(checker) if checker else SELF_CHECK
-    return verification_dir(solver, benchmark) / f"{name}.json"
+    return verification_dir(solver, benchmark) / f"{name}{k_suffix(k)}.json"
 
 
 def checker_of(path: Path) -> Optional[str]:
     """Which checker a verification record belongs to; None for the self-check file."""
-    return None if path.stem == SELF_CHECK else path.stem
+    name, _ = parse_verification_name(path)
+    return None if name == SELF_CHECK else name
 
 
-def verification_records(benchmark: Optional[str] = None) -> List[Path]:
-    """Every stored (solver, checker) verification record for this benchmark, self-check included."""
+def verification_records(benchmark: Optional[str] = None, k: Optional[int] = None) -> List[Path]:
+    """Every stored (solver, checker) verification record at budget k for this benchmark, self-check included."""
     root = verification_root(benchmark)
-    return sorted(root.glob("*/*.json")) if root.is_dir() else []
+    k = K if k is None else k
+    return sorted(p for p in root.glob("*/*.json") if parse_verification_name(p)[1] == k) if root.is_dir() else []
 
 
-def checkers_in(benchmark: Optional[str] = None) -> List[str]:
-    """Checker slugs that verified at least one solver here. The self-check file has no checker."""
-    return sorted({p.stem for p in verification_records(benchmark) if p.stem != SELF_CHECK})
+def checkers_in(benchmark: Optional[str] = None, k: Optional[int] = None) -> List[str]:
+    """Checker slugs that verified at least one solver here at budget k. The self-check file has no checker."""
+    return sorted({c for p in verification_records(benchmark, k) if (c := checker_of(p)) is not None})
 
 
 def solvers_sampled(benchmark: Optional[str] = None) -> List[str]:
@@ -158,8 +184,10 @@ def checker_dir(checker: str, benchmark: Optional[str] = None) -> Path:
     return benchmark_root(benchmark) / "checkers" / model_slug(checker)
 
 
-def checker_alone_path(checker: str, benchmark: Optional[str] = None) -> Path:
-    return checker_dir(checker, benchmark) / "checker_alone.json"
+def checker_alone_path(checker: str, benchmark: Optional[str] = None, samples: int = 1) -> Path:
+    """k = 1 (the checker-alone baseline) keeps its original name; a maj@k run (--samples k) gets its own
+    checker_alone.s<k>.json, so it can never overwrite the k = 1 records the C1 map and matrix read."""
+    return checker_dir(checker, benchmark) / ("checker_alone.json" if samples == 1 else f"checker_alone.s{samples}.json")
 
 
 def analysis_dir(benchmark: Optional[str] = None) -> Path:
@@ -217,6 +245,22 @@ SAMPLE_SEED = 2026  # fixes the sampled problems and the tie-breaks of the pertu
 GENERATOR_MODEL = "deepseek/deepseek-v4-flash-0731"
 VERIFIER_MODELS = ("qwen/qwen3.5-35b-a3b", "openai/gpt-oss-120b")
 
+# The ICML solver pool (RUN_PLAN.md): the default for run_methods.py and run_esv3.py, and the pool the analysis
+# scripts report on. Granite 4.2 8B and Phi-4 14B joined gemma-3-4b and mistral-nemo on 2026-12-21. Both are
+# single-provider on OpenRouter as of that date (CoreWeave bf16; DeepInfra bf16), so expect slower runs and no
+# routing around a 429. Phi-4's 16k context is fine as a SOLVER (the prompt is one problem); it is excluded as a
+# CHECKER only because the ESV prompt reaches ~24k tokens.
+SOLVER_MODELS = (
+    "google/gemma-3-4b-it",
+    "mistralai/mistral-nemo",
+    "ibm-granite/granite-4.2-8b",
+    "microsoft/phi-4",
+)
+POOL = ("gemma-3-4b-it", "mistral-nemo", "granite-4.2-8b", "phi-4")  # model_slug() of each, for the analysis scripts
+# Per-solver reasoning override, applied when a run asks for `--reasoning default`. Granite 4.2 has an optional
+# thinking mode; it is switched off so every pool solver answers without hidden reasoning.
+SOLVER_REASONING: Dict[str, str] = {"ibm-granite/granite-4.2-8b": "off"}
+
 # Solvers of Experiments 1-3 (small models). Gemma 2 9B and Mistral 7B v0.3 are no longer served on OpenRouter
 # (0 providers as of 2026-11-01), so Gemma 3 4B and Mistral Nemo 12B replace them.
 SMALL_SOLVER_MODELS = (
@@ -224,14 +268,14 @@ SMALL_SOLVER_MODELS = (
     "mistralai/mistral-nemo",
     "google/gemma-3-4b-it",
 )
-# Current solvers (default for every run): larger instruct models, none with hidden reasoning. Qwen and Mistral are
-# the same families scaled up; Llama 3.3 70B replaces Gemma, whose 2 providers made runs slow (checked 2026-11-03).
-SOLVER_MODELS = (
+# Larger instruct solvers tried on 2026-11-03 (no hidden reasoning). Qwen and Mistral are the same families scaled
+# up; Llama 3.3 70B replaces Gemma, whose 2 providers made runs slow. No longer the default.
+LARGE_SOLVER_MODELS = (
     "qwen/qwen-2.5-72b-instruct",
     "mistralai/mistral-small-3.2-24b-instruct",
     "meta-llama/llama-3.3-70b-instruct",
 )
-ALL_SOLVER_MODELS = SMALL_SOLVER_MODELS + SOLVER_MODELS
+ALL_SOLVER_MODELS = SMALL_SOLVER_MODELS + LARGE_SOLVER_MODELS
 
 # Source problems whose published gold is wrong or does not follow from the text (checked by hand, 2026-11-03). These
 # instances are dropped from every method's score; the perturbed siblings keep their generator-verified gold.
@@ -252,8 +296,14 @@ def is_disputed(instance_id: str) -> bool:
 JUDGE_MODEL = "openai/gpt-oss-120b"  # grades ESV diagnoses only; never sees solver prompts it could influence
 
 SOLVER_MAX_TOKENS = 4000  # default reply cap for the solvers and the ESV checker; see solver_max_tokens()
-NUM_SAMPLES = 4           # initial solves per instance for DQA, CoT and ESV stage 0
-SAMPLE_TEMPERATURE = 0.7  # > 0 so the 4 samples can differ; ESV stages and the retry control use temperature 0
+# The sample budget k: initial solves per instance for DQA, CoT and ESV stage 0, drawn with seeds 0..k-1.
+# Raised from 4 to 8 on 2026-12-21. Seeds 0-3 are reused unchanged and only 4-7 are drawn, so the first four samples of
+# every record ARE the old k = 4 run: maj@4 / pass@4 stay computable from the same records as a reference row.
+NUM_SAMPLES = 8
+REFERENCE_K = 4
+# The budget a run or report uses (<= NUM_SAMPLES): ESV_K, or --k on any entry point that offers it (set_k()).
+K = int(os.getenv("ESV_K", NUM_SAMPLES))
+SAMPLE_TEMPERATURE = 0.7  # > 0 so the k samples can differ; ESV stages and the retry control use temperature 0
 NUMERIC_TOLERANCE = Decimal("0.01")
 
 ENV_FILE_NAMES = (".env", "env")  # Windows Explorer can save the file without its leading dot
@@ -349,6 +399,75 @@ def load_json(path: Path, default: Any = None) -> Any:
 
 def model_slug(model: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", model.split("/")[-1])
+
+
+def set_k(k: int) -> None:
+    global K
+    if not 2 <= k <= NUM_SAMPLES:
+        raise SystemExit(f"--k must be between 2 and {NUM_SAMPLES} (the samples drawn per instance), got {k}")
+    K = k
+
+
+def add_k_arg(parser) -> None:
+    parser.add_argument("--k", type=int, default=K,
+                        help=f"sample budget: use the first k CoT samples, and the verification files for k "
+                             f"(default {K}; {REFERENCE_K} reads the original k = 4 records)")
+
+
+def first_k(samples: Optional[List[Any]], k: Optional[int] = None) -> Optional[List[Any]]:
+    """The first k samples, or None when fewer than k exist or any of them is still missing."""
+    k = K if k is None else k
+    if not samples or len(samples) < k or any(s is None for s in samples[:k]):
+        return None
+    return samples[:k]
+
+
+def solver_reasoning(model: str, requested: str) -> str:
+    """The reasoning setting a solver is actually run with: a per-model override replaces only `default`."""
+    return SOLVER_REASONING.get(model, requested) if requested == "default" else requested
+
+
+# ---- Vote splits ------------------------------------------------------------------------------------
+# A split is the candidates' vote counts, largest first ("3-1", "5-2-1"); "ragged" when unreadable samples left
+# fewer than k votes. Buckets, by the majority's share of the k votes (2026-12-21; reproduces the k = 4 buckets):
+#   strong vote    top >= 3/4 of k                      k=4: 3-1          k=8: 6-2, 7-1, 6-1-1
+#   moderate vote  top >= 1/2 of k and a unique top     k=4: 2-1-1        k=8: 4-x.., 5-x..   (not 4-4)
+#   weak vote      otherwise: top < k/2, or a tie       k=4: 2-2, 1-1-1-1 k=8: 4-4, 3-3-2, 3-2-2-1, ...
+
+def vote_split(votes: List[int], k: Optional[int] = None) -> str:
+    k = K if k is None else k
+    v = sorted(votes, reverse=True)
+    return "-".join(str(x) for x in v) if sum(v) == k else "ragged"
+
+
+def vote_bucket(split: str, k: Optional[int] = None) -> str:
+    if split == "ragged":
+        return "ragged"
+    k = K if k is None else k
+    v = [int(x) for x in split.split("-")]
+    if len(v) < 2:
+        return "unanimous"
+    top, tied = v[0], v[0] == v[1]
+    if 4 * top >= 3 * k:
+        return "strong vote"
+    if 2 * top >= k and not tied:
+        return "moderate vote"
+    return "weak vote"
+
+
+def split_patterns(k: Optional[int] = None) -> List[str]:
+    """Every gate-open split of k votes (partitions of k into >= 2 parts): strong, moderate, then weak buckets, and
+    within a bucket the largest majority first. k = 4 gives 3-1, 2-1-1, 2-2, 1-1-1-1."""
+    k = K if k is None else k
+
+    def parts(n: int, cap: int) -> List[List[int]]:
+        if n == 0:
+            return [[]]
+        return [[p] + rest for p in range(min(n, cap), 0, -1) for rest in parts(n - p, p)]
+
+    order = {"strong vote": 0, "moderate vote": 1, "weak vote": 2}
+    splits = ["-".join(map(str, p)) for p in parts(k, k) if len(p) >= 2]  # already largest-majority first
+    return sorted(splits, key=lambda s: order[vote_bucket(s, k)])  # stable sort keeps that order in a bucket
 
 
 def reasoning_setting(value: str) -> Optional[Dict[str, Any]]:

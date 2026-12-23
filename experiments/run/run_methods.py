@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Draws the n = 4 Direct QA and n = 4 CoT samples every method starts from, for each solver model.
+"""Draws the k Direct QA and k CoT samples every method starts from, for each solver model (k = common.K, default 8).
 
-Per instance (every original and every perturbed problem of the frozen pairs): 4 Direct QA samples and 4 CoT
-samples at temperature 0.7 (seeds 0-3). The 4 CoT samples are the shared starting point: CoT maj@4 is the
+Per instance (every original and every perturbed problem of the frozen pairs): k Direct QA samples and k CoT
+samples at temperature 0.7 (seeds 0..k-1). The k CoT samples are the shared starting point: CoT maj@k is the
 baseline, and ESV v3 (run_esv3.py) re-reads these same samples, so every method is compared on identical draws.
+
+Raising k tops a finished run up instead of redrawing it: a stored record keeps its samples for seeds 0-3 and only
+the missing seeds are drawn, so the first 4 samples of a k = 8 record are exactly the old k = 4 run.
 
 Outputs: results/<benchmark>/<model>/records.json (every call, raw responses included). Reports: analyze_esv3.py.
 
 Run (from the repo root):
-  python experiments/run_methods.py --benchmark math500 --limit-pairs 2  # smoke test, all three solvers
-  python experiments/run_methods.py --benchmark math500                  # full run (resumes automatically)
-  python experiments/run_methods.py --benchmark math500 --models qwen/qwen-2.5-7b-instruct   # one solver
+  python experiments/run/run_methods.py --benchmark math500 --limit-pairs 2  # smoke test, the whole solver pool
+  python experiments/run/run_methods.py --benchmark math500                  # full run (resumes / tops up to k)
+  python experiments/run/run_methods.py --benchmark math500 --models microsoft/phi-4   # one solver
 """
 
 import argparse
@@ -27,7 +30,7 @@ _EXP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(_EXP / "src"), str(_EXP / "run"), str(Path(__file__).resolve().parent)]
 import common  # noqa: E402
 from common import (  # noqa: E402
-    NUM_SAMPLES, SAMPLE_TEMPERATURE, SOLVER_MODELS, answer_format_note, call_stage, extract_answer, load_json,
+    SAMPLE_TEMPERATURE, SOLVER_MODELS, answer_format_note, call_stage, extract_answer, load_json,
     make_client, model_slug, reasoning_setting, save_json, score_answer, utc_now,
 )
 import method_prompts as mp  # noqa: E402
@@ -102,6 +105,7 @@ class Runner:
 
 def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str, Any]:
     path = common.records_path(model)
+    k_target = common.K
     if args.no_resume and path.exists():  # never silently discard a finished run
         backup = path.with_name(f"records.backup-{time.strftime('%Y%m%d-%H%M%S')}.json")
         path.replace(backup)
@@ -114,11 +118,17 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str
         reusable = old and old.get("run_version") == RUN_VERSION and old.get("model") == model and old.get("gold") == inst["gold"]
         records[inst["instance_id"]] = old if reusable else {
             **{k: v for k, v in inst.items() if k not in ("question", "format_note")},
-            "model": model, "run_version": RUN_VERSION, "samples": {m: [None] * NUM_SAMPLES for m in METHODS},
+            "model": model, "run_version": RUN_VERSION, "samples": {m: [None] * k_target for m in METHODS},
         }
-    metadata = {"model": model, "run_version": RUN_VERSION, "num_samples": NUM_SAMPLES,
+        # Top a shorter record up to k: keep every stored sample (seeds 0..len-1) and leave the new seeds empty so
+        # only they are drawn. Never truncate: a record with more samples than k keeps them all.
+        for m in METHODS:
+            got = records[inst["instance_id"]]["samples"].setdefault(m, [])
+            got.extend([None] * (k_target - len(got)))
+    reasoning = common.solver_reasoning(model, args.reasoning)
+    metadata = {"model": model, "run_version": RUN_VERSION, "num_samples": k_target,
                 "sample_temperature": SAMPLE_TEMPERATURE, "solver_max_tokens": common.solver_max_tokens(),
-                "reasoning": args.reasoning, "frozen_dataset": common.dataset_ref(), "pairs": len(pairs), "provider_sort": common.PROVIDER_SORT}
+                "reasoning": reasoning, "frozen_dataset": common.dataset_ref(), "pairs": len(pairs), "provider_sort": common.PROVIDER_SORT}
     lock = threading.Lock()
     last_save = [time.time()]
 
@@ -130,7 +140,7 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str
             save_json(path, {"metadata": {**metadata, "saved_at": utc_now()}, "instances": {**untouched, **records}})
             last_save[0] = time.time()
 
-    runner = Runner(client, model, reasoning_setting(args.reasoning))
+    runner = Runner(client, model, reasoning_setting(reasoning))
     by_id = {i["instance_id"]: i for i in instances}
 
     def guarded(fn, *a):
@@ -144,8 +154,9 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str
             print(f"    unexpected error {type(exc).__name__}: {exc}", flush=True)
         return None
 
-    jobs = [(iid, m, k) for iid, r in records.items() for m in METHODS for k in range(NUM_SAMPLES) if r["samples"][m][k] is None]
-    print(f"\n=== {model} | {len(instances)} instances | {len(jobs)} sample calls to run ===", flush=True)
+    jobs = [(iid, m, k) for iid, r in records.items() for m in METHODS for k in range(k_target) if r["samples"][m][k] is None]
+    print(f"\n=== {model} | {len(instances)} instances | k={k_target} | reasoning={reasoning} "
+          f"| {len(jobs)} sample calls to run ===", flush=True)
     with ThreadPoolExecutor(max(1, args.workers)) as ex:
         futures = {ex.submit(guarded, runner.sample, by_id[iid], m, k): (iid, m, k) for iid, m, k in jobs}
         for done, fut in enumerate(as_completed(futures), start=1):
@@ -162,11 +173,13 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> Dict[str
 
 
 def main(argv: Optional[List[str]] = None, client=None) -> int:
-    parser = argparse.ArgumentParser(description="The n = 4 Direct QA and CoT samples on the frozen pairs of a benchmark.")
+    parser = argparse.ArgumentParser(description="The k Direct QA and CoT samples on the frozen pairs of a benchmark.")
     common.add_benchmark_arg(parser)
+    common.add_k_arg(parser)
     parser.add_argument("--models", nargs="+", default=list(SOLVER_MODELS))
     parser.add_argument("--reasoning", default="default", choices=["default", "off", "low", "medium", "high"],
-                        help="Solver reasoning setting ('default' sends nothing; required for non-reasoning models)")
+                        help="Solver reasoning setting ('default' sends nothing; required for non-reasoning models). "
+                             "common.SOLVER_REASONING overrides 'default' per model (Granite 4.2 -> off)")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit-pairs", type=int, default=None)
     parser.add_argument("--no-resume", action="store_true")
@@ -174,6 +187,7 @@ def main(argv: Optional[List[str]] = None, client=None) -> int:
                         help="Kept for backward compatibility with older command lines; sampling is all this script does.")
     args = parser.parse_args(argv)
     common.select_benchmark(args.benchmark)
+    common.set_k(args.k)
 
     dataset = load_json(common.FROZEN_DATASET)
     if not dataset or not dataset.get("pairs"):
@@ -186,7 +200,7 @@ def main(argv: Optional[List[str]] = None, client=None) -> int:
         if STOP.is_set():
             print("\nStopped: the API key was rejected (401/expired). Fix the key and rerun to resume.")
             return 1
-    print(f"\nDone. Next: python experiments/analyze_esv3.py --benchmark {common.BENCHMARK}")
+    print(f"\nDone. Next: python experiments/analysis/c1_map.py --k {common.K}   (solver maj@k / pass@k)")
     return 0
 
 

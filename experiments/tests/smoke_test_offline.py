@@ -198,12 +198,13 @@ def main() -> int:
     calls_before = len(build_dataset.read_log())
     check(build_dataset.main() == 0 and len(build_dataset.read_log()) == calls_before, "build_dataset resumes without redoing work")
 
-    # Methods on all pairs, 3 solvers
+    # Methods on all pairs, the whole solver pool, k = common.K samples each
     check(run_methods.main(["--workers", "6"], client=FakeClient(seed=2)) == 0, "run_methods ran")
     for model in common.SOLVER_MODELS:
         recs = json.loads(common.records_path(model).read_text(encoding="utf-8"))["instances"]
         check(len(recs) == 2 * ds["num_pairs"], f"{model}: one record per instance")
-        check(all(all(s is not None for s in r["samples"][m]) for r in recs.values() for m in ("dqa", "cot")), f"{model}: 4+4 samples each")
+        check(all(all(s is not None for s in r["samples"][m]) for r in recs.values() for m in ("dqa", "cot")), f"{model}: k+k samples each")
+        check(all(len(r["samples"][m]) == common.K for r in recs.values() for m in ("dqa", "cot")), f"{model}: k = {common.K} samples")
         check(all(s["temperature"] == common.SAMPLE_TEMPERATURE for r in recs.values() for s in r["samples"]["cot"]), f"{model}: sampled at T=0.7")
     fake = FakeClient(seed=3)
     run_methods.main(["--workers", "6"], client=fake)
@@ -214,7 +215,7 @@ def main() -> int:
     check(run_methods.main(["--workers", "6", "--models", small], client=FakeClient(seed=12)) == 0, "sampling a small solver ran")
     recs = json.loads(common.records_path(small).read_text(encoding="utf-8"))["instances"]
     check(all(all(s is not None for s in r["samples"][m]) for r in recs.values() for m in ("dqa", "cot")),
-          "small solver: 4+4 samples each")
+          "small solver: k+k samples each")
 
     # Expired key: stops cleanly instead of burning through every instance
     run_methods.STOP.clear()
@@ -222,6 +223,37 @@ def main() -> int:
                            client=FakeClient(fail_with="Error code: 401 - API key expired")) == 1, "expired key stops the run")
     run_methods.STOP.clear()
     run_methods.main(["--workers", "6", "--models", common.SOLVER_MODELS[0]], client=FakeClient(seed=4))  # restore
+
+    # k = 4 -> 8 top-up: a record from the old 4-sample run keeps seeds 0-3 and draws only seeds 4-7.
+    top = common.SOLVER_MODELS[0]
+    blob = json.loads(common.records_path(top).read_text(encoding="utf-8"))
+    for r in blob["instances"].values():
+        for m in ("dqa", "cot"):
+            r["samples"][m] = r["samples"][m][:4]
+    common.save_json(common.records_path(top), blob)
+    kept = {i: json.dumps(r["samples"]) for i, r in blob["instances"].items()}
+    fake = FakeClient(seed=5)
+    check(run_methods.main(["--workers", "6", "--models", top], client=fake) == 0, "k = 4 -> 8 top-up ran")
+    after = json.loads(common.records_path(top).read_text(encoding="utf-8"))["instances"]
+    drawn = sum(int(r["samples"][m][j]["attempts"]) for r in after.values() for m in ("dqa", "cot")
+                for j in range(4, common.K))
+    check(fake.completions.calls == drawn, f"top-up calls ({fake.completions.calls}) are all for seeds 4-{common.K - 1} "
+                                           f"({len(after) * 2 * (common.K - 4)} samples, {drawn} attempts incl. retries)")
+    check(all(json.dumps({m: r["samples"][m][:4] for m in ("dqa", "cot")}) == kept[i] for i, r in after.items()),
+          "top-up keeps samples 0-3 byte-identical")
+    check(all(r["samples"][m][j]["stage"] == f"{m}_sample_{j}" for r in after.values() for m in ("dqa", "cot")
+              for j in range(common.K)), "sample j was drawn as stage <method>_sample_j (seed j)")
+
+    # Vote splits and buckets for any k; k = 4 reproduces the original buckets.
+    check([common.vote_bucket(sp, 4) for sp in ("3-1", "2-1-1", "2-2", "1-1-1-1")]
+          == ["strong vote", "moderate vote", "weak vote", "weak vote"], "k = 4 buckets unchanged")
+    check(len(common.split_patterns(8)) == 21 and common.vote_bucket("6-2", 8) == "strong vote"
+          and common.vote_bucket("5-3", 8) == "moderate vote" and common.vote_bucket("4-4", 8) == "weak vote"
+          and common.vote_bucket("4-2-2", 8) == "moderate vote" and common.vote_bucket("3-3-2", 8) == "weak vote"
+          and common.vote_split([3, 2, 1], 8) == "ragged", "k = 8 buckets by top-vote share")
+    check(common.parse_verification_name(Path("mistral-small-3.2-24b-instruct.json")) == ("mistral-small-3.2-24b-instruct", 4)
+          and common.parse_verification_name(Path("gpt-oss-120b.k8.json")) == ("gpt-oss-120b", 8),
+          "verification file names: dotted slugs and the .k8 suffix parse")
 
     # ESV v3 (stages 1-3) and Universal Self-Consistency: gold-free, starting from the same CoT samples
     import analyze_esv3  # noqa: E402
@@ -248,7 +280,8 @@ def main() -> int:
               f"{model}: disagreeing -> one verify + one USC call ({len(dis)})")
         check(all(common.answers_match(r["initial"]["normalized"], common.majority_answer(
             [s["normalized_answer"] for s in base[i]["samples"]["cot"]], r["answer_format"]), r["answer_format"])
-            or r["initial"]["normalized"] is None for i, r in v3.items()), f"{model}: ESV v3 starts from CoT maj@4")
+            or r["initial"]["normalized"] is None for i, r in v3.items()), f"{model}: ESV v3 starts from CoT maj@k")
+        check(all(len(r["cot_answers"]) == common.K and r["k"] == common.K for r in v3.values()), f"{model}: built from k samples")
         ok = True
         for r in dis:
             dec, idx = run_esv3.decide(r["candidates"], r["methods"]["esv3"]["checks"])
@@ -298,6 +331,17 @@ def main() -> int:
           "the self-verify records are untouched by a verifier run")
     check(analyze_esv3.main(["--verifier-model", "openai/gpt-oss-120b"]) == 0,
           "analyze_esv3 reads the verifier records via --verifier-model")
+
+    # k = 4 alongside k = 8: its own unsuffixed file, built from samples 0-3, and the k = 8 file is untouched.
+    k8_path, k4_path = common.verification_path(model), common.verification_path(model, k=4)
+    k8_before = k8_path.read_text(encoding="utf-8")
+    check(run_esv3.main(["--workers", "2", "--models", model, "--limit-pairs", "2", "--k", "4"],
+                        client=FakeClient(seed=19)) == 0, "run_esv3 --k 4 ran")
+    common.set_k(common.NUM_SAMPLES)  # main() set the module-wide k; restore it for the checks below
+    k4 = json.loads(k4_path.read_text(encoding="utf-8"))["instances"]
+    check(k4_path.name == "self.json" and k8_path.name == "self.k8.json", "k = 4 keeps the original file name, k = 8 is suffixed")
+    check(len(k4) > 0 and all(len(r["cot_answers"]) == 4 for r in k4.values()), "k = 4 records use the first 4 samples")
+    check(k8_path.read_text(encoding="utf-8") == k8_before, "a k = 4 run leaves the k = 8 file untouched")
 
     # --- judge-select control: added to existing records without repeating the ESV verification call ---
     vpath = common.verification_path(model, "openai/gpt-oss-120b")
@@ -406,7 +450,7 @@ def main() -> int:
     mroot = WORK / "results" / "math500"
     vdir = mroot / "verification" / common.model_slug(solver)
     check((mroot / "solvers" / common.model_slug(solver) / "records.json").exists()
-          and (vdir / "self.json").exists() and (vdir / "gpt-oss-120b.json").exists(),
+          and (vdir / f"self{common.k_suffix()}.json").exists() and (vdir / f"gpt-oss-120b{common.k_suffix()}.json").exists(),
           "math500 results land under results/math500/{solvers,verification}/")
     check(analyze_esv3.main(["--benchmark", "math500", "--models", "small"]) == 0,
           "analyze_esv3 --benchmark math500 ran")
@@ -424,6 +468,40 @@ def main() -> int:
           "analyze_esv3 --benchmark math500 --verifier-model ran")
     check(sorted(p.relative_to(WORK) for p in (WORK / "results" / "gsm8k").rglob("*.json")) == gsm_results,
           "the math500 run left the gsm8k results untouched")
+    # Checker-alone: k = 1 and the maj@8 variant (--samples 8) live in separate files, so Phase D can never
+    # overwrite the k = 1 baseline that the C1 map and the matrix read.
+    import run_checker_alone  # noqa: E402
+    chk = "openai/gpt-oss-120b"
+    check(run_checker_alone.main(["--benchmark", "math500", "--checker", chk, "--limit-pairs", "2", "--workers", "4"],
+                                 client=FakeClient(seed=41)) == 0, "checker-alone k = 1 ran")
+    p1, p8 = common.checker_alone_path(chk), common.checker_alone_path(chk, samples=8)
+    check(p1.name == "checker_alone.json" and p8.name == "checker_alone.s8.json", "checker-alone file names: k = 1 vs .s8")
+    k1_bytes = p1.read_bytes()
+    check(run_checker_alone.main(["--benchmark", "math500", "--checker", chk, "--samples", "8", "--limit-pairs", "2",
+                                  "--workers", "4"], client=FakeClient(seed=42)) == 0, "checker-alone --samples 8 ran")
+    s8 = json.loads(p8.read_text(encoding="utf-8"))
+    check(p1.read_bytes() == k1_bytes, "checker-alone --samples 8 left checker_alone.json byte-identical")
+    check(s8["metadata"]["samples"] == 8 and all(len(r["samples"]) == 8 and all(r["samples"]) for r in s8["instances"].values()),
+          "checker_alone.s8.json holds 8 samples per instance")
+    s8_bytes = p8.read_bytes()
+    retried = sum(1 for r in s8["instances"].values() for x in r["samples"] if x["max_tokens"] != s8["metadata"]["max_tokens"])
+    for samples, path in ((1, p1), (8, p8)):  # a finished run resumes with NO calls, even with 2x-cap retried samples
+        fake = FakeClient(seed=43 + samples)
+        run_checker_alone.main(["--benchmark", "math500", "--checker", chk, "--samples", str(samples), "--limit-pairs", "2",
+                                "--workers", "4"], client=fake)
+        check(fake.completions.calls == 0, f"checker-alone --samples {samples} resumes with no calls "
+                                           f"({fake.completions.calls} made; {retried} samples in .s8 were retried at 2x the cap)")
+    check(p8.read_bytes() == s8_bytes or json.loads(p8.read_bytes())["instances"] == s8["instances"],
+          "checker-alone k = 1 rerun left checker_alone.s8.json's records unchanged")
+    # Force the case that bit Phase D: a sample retried at 2x the cap must not make its instance look stale.
+    blob = json.loads(p8.read_text(encoding="utf-8"))
+    first = next(iter(blob["instances"].values()))
+    first["samples"][0]["max_tokens"] = 2 * blob["metadata"]["max_tokens"]
+    common.save_json(p8, blob)
+    fake = FakeClient(seed=50)
+    run_checker_alone.main(["--benchmark", "math500", "--checker", chk, "--samples", "8", "--limit-pairs", "2",
+                            "--workers", "4"], client=fake)
+    check(fake.completions.calls == 0, f"a 2x-cap retried sample does not reset its instance on resume ({fake.completions.calls} calls)")
     common.select_benchmark("jeebench")
     print(f"\nAll offline checks passed. Outputs: {WORK}")
     return 0

@@ -113,7 +113,7 @@ def problem_block(instance: Dict[str, Any]) -> str:
 
 
 # ---- ESV v3 (run_esv3.py) --------------------------------------------------------------------------
-# Built from results/analysis/esv_bottleneck_analysis.md. ESV runs only where the 4 CoT samples disagree (gold-free),
+# Built from results/analysis/esv_bottleneck_analysis.md. ESV runs only where the k CoT samples disagree (gold-free),
 # and verifies the competing solutions the model already produced instead of re-solving: one call covers stages 2-4
 # for every candidate. Universal Self-Consistency (Chen et al., 2023) is the control that sees the same samples but
 # only picks the most consistent one.

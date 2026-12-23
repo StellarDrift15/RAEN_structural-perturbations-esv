@@ -4,10 +4,10 @@ A weak checker used freely is harmful: it overturns majorities it has no busines
 The law says its opinion should only be allowed where the vote is worth less than the checker's
 likelihood ratio. This script measures what happens when you enforce that.
 
-  maj@4        the baseline the checker has to beat
+  maj@k        the baseline the checker has to beat (k = common.K, default 8; --k 4 for the original budget)
   ungated      the checker's pick taken wherever it commits (what ESV v3 did)
   GATED        the checker's pick taken only where Lambda clears that split's bar
-  pass@4       oracle: credit if ANY of the 4 samples was right. The ceiling.
+  pass@k       oracle: credit if ANY of the k samples was right. The ceiling.
 
 Lambda and the bar are both fitted out-of-sample: leave-one-source-pair-out by default, or on
 development pairs only (--mode frozen). No model calls; this re-scores stored records.
@@ -39,7 +39,7 @@ def fits_for(rows: List[Dict[str, Any]], mode: str):
 def score(rows: List[Dict[str, Any]], mode: str, arm: str = "esv3") -> Dict[str, Any]:
     fits, key = fits_for(rows, mode)
     scored = [r for r in rows if not (mode == "frozen" and r["pair_id"] < A.DEV_MAX_PAIR)]
-    tally = {k: 0 for k in ("maj", "pass4", "ungated", "gated", "usc")}
+    tally = {k: 0 for k in ("maj", "pass", "ungated", "gated", "usc")}
     usc_n = 0
     per_bucket: Dict[str, List[int]] = defaultdict(lambda: [0, 0, 0, 0])  # n, maj, ungated, gated
     licensed_buckets: Dict[str, int] = defaultdict(int)
@@ -47,7 +47,7 @@ def score(rows: List[Dict[str, Any]], mode: str, arm: str = "esv3") -> Dict[str,
     for r in scored:
         maj_ok = r["correct"][r["maj"]]
         tally["maj"] += maj_ok
-        tally["pass4"] += any(r["correct"])
+        tally["pass"] += any(r["correct"])
         un_ok = r[f"{arm}_correct"]
         tally["ungated"] += bool(un_ok)
         lic, bar, lam = A.licensed(r, fits[key(r)], arm, "split")
@@ -55,13 +55,13 @@ def score(rows: List[Dict[str, Any]], mode: str, arm: str = "esv3") -> Dict[str,
             g_ok = bool(un_ok)          # no overturn attempted: gating cannot change anything
         else:
             g_ok = r["correct"][r[f"pick_{arm}"]] if lic else maj_ok
-            seen_buckets[A.BUCKETS.get(r["split"], "ragged")] += 1
-            licensed_buckets[A.BUCKETS.get(r["split"], "ragged")] += int(lic)
+            seen_buckets[A.bucket(r["split"])] += 1
+            licensed_buckets[A.bucket(r["split"])] += int(lic)
         tally["gated"] += g_ok
         if r["usc_correct"] is not None:
             tally["usc"] += r["usc_correct"]
             usc_n += 1
-        b = per_bucket[A.BUCKETS.get(r["split"], "ragged") if r["gate_open"] else "gate closed"]
+        b = per_bucket[A.bucket(r["split"]) if r["gate_open"] else "gate closed"]
         b[0] += 1; b[1] += maj_ok; b[2] += bool(un_ok); b[3] += g_ok
     return {"n": len(scored), "tally": tally, "usc_n": usc_n, "per_bucket": per_bucket,
             "licensed": licensed_buckets, "seen": seen_buckets,
@@ -76,17 +76,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--benchmarks", nargs="+", default=["gsm8k", "math500", "jeebench"])
     ap.add_argument("--checkers", nargs="+",
-                    default=["gemma-3-4b-it", "mistral-nemo", "qwen-2.5-7b-instruct", "gpt-oss-120b"])
+                    default=[*A.common.POOL, "qwen-2.5-7b-instruct", "gpt-oss-120b"])
     ap.add_argument("--mode", default="cv", choices=["cv", "frozen", "all"])
     ap.add_argument("--out", default=None)
+    A.common.add_k_arg(ap)
     a = ap.parse_args(argv)
+    A.common.set_k(a.k)
+    k = A.common.K
 
-    doc = [f"# Does the threshold law rescue a weak checker?  (fit mode: `{a.mode}`)", "",
+    doc = [f"# Does the threshold law rescue a weak checker?  (fit mode: `{a.mode}`, k = {k})", "",
            "`ungated` takes the checker's pick wherever it commits, which is what ESV v3 did. "
            "`GATED` takes it only where Lambda clears that vote split's bar. Both Lambda and the bar "
-           "are fitted without the pair being decided. `pass@4` is the oracle ceiling.", ""]
-    head = ["benchmark", "checker", "n", "Lambda", "maj@4", "ungated", "**GATED**", "pass@4",
-            "gated - maj@4", "gap closed", "McNemar p"]
+           f"are fitted without the pair being decided. `pass@{k}` is the oracle ceiling.", ""]
+    head = ["benchmark", "checker", "n", "Lambda", f"maj@{k}", "ungated", "**GATED**", f"pass@{k}",
+            f"gated - maj@{k}", "gap closed", "McNemar p"]
     rows_out: List[List[Any]] = []
     detail: List[str] = []
     for checker in a.checkers:
@@ -100,7 +103,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             s = score(rows, a.mode)
             n, t = s["n"], s["tally"]
             base, ung, gat, orc = (100 * t["maj"] / n, 100 * t["ungated"] / n,
-                                   100 * t["gated"] / n, 100 * t["pass4"] / n)
+                                   100 * t["gated"] / n, 100 * t["pass"] / n)
             fits, key = fits_for(rows, a.mode)
             scored = [r for r in rows if not (a.mode == "frozen" and r["pair_id"] < A.DEV_MAX_PAIR)]
             pr = []
@@ -115,7 +118,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                              gap_closed(gat, base, orc), A.fmt(p, 3)])
             lic_txt = ", ".join(f"{k}: {s['licensed'][k]}/{s['seen'][k]}" for k in A.BUCKET_ORDER
                                 if s["seen"].get(k))
-            pb = A.table(["bucket", "n", "maj@4", "ungated", "GATED"],
+            pb = A.table(["bucket", "n", f"maj@{k}", "ungated", "GATED"],
                          [[k, v[0], f"{100*v[1]/v[0]:.1f}%", f"{100*v[2]/v[0]:.1f}%",
                            f"{100*v[3]/v[0]:.1f}%"]
                           for k in ["gate closed"] + A.BUCKET_ORDER if (v := s["per_bucket"].get(k))])
@@ -123,7 +126,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                        f"Lambda = {A.fmt(s['lambda'])}. Overturns licensed by bucket: {lic_txt}", "",
                        pb, ""]
     doc += [A.table(head, rows_out), "", "## Per-bucket detail", ""] + detail
-    dest = Path(a.out) if a.out else A.RESULTS / "audit" / f"gated_selection.{a.mode}.md"
+    dest = Path(a.out) if a.out else A.RESULTS / "audit" / f"gated_selection.{a.mode}{A.common.k_suffix()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(doc), encoding="utf-8")
     print(f"wrote {dest}")

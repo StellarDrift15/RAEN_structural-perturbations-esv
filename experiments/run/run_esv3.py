@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """ESV v3, gold-free, built stage by stage (design: results/analysis/esv_bottleneck_analysis.md).
 
-Starts from the 4 CoT samples in results/<model>/records.json; no new samples. Per instance:
-  stage 1     group the 4 CoT answers into distinct candidates. If they all agree (fewer than 2 readable candidates),
+Starts from the first k CoT samples (common.K, default 8; --k 4 for the original budget) in the solver's
+records.json; no new samples. Per instance:
+  stage 1     group the k CoT answers into distinct candidates. If they all agree (fewer than 2 readable candidates),
               keep the CoT majority answer: no call.
   stages 2-4  one call (T = 0) on the distinct candidates, one representative solution each, in order of first
               appearance and without vote counts: per candidate the strategy, its bindings to the problem text
@@ -11,13 +12,14 @@ Starts from the 4 CoT samples in results/<model>/records.json; no new samples. P
   decision    (code, no call) a candidate counts as SOUND only if its verdict is SOUND and it lists no MISMATCH and no
               VIOLATED. Exactly one SOUND -> choose it; several -> the one with most votes (then the initial answer);
               none -> stage 4, NOT BUILT YET: the initial answer is kept.
-  usc         control, Universal Self-Consistency: the same disagreeing instances, all 4 samples (duplicates
+  usc         control, Universal Self-Consistency: the same disagreeing instances, all k samples (duplicates
               included), one "select the most consistent response" call. USC asks the SOLVER, not the verifier, so
               it is run only in the self-verify condition; with --verifier-model its arm is marked `skipped` and left
               unscored, and analyze_esv3.py reads it from esv3_records.json instead.
 The gold answer is used only to score the final answers and the candidates (for the report), never in a decision.
 
-Output: results/<model>/esv3_records.json. Report: analyze_esv3.py.
+Output: results/<benchmark>/verification/<solver>/<checker>.k8.json (k = 4: <checker>.json, the original files,
+which a k = 8 run never touches). Report: analysis/audit_eq2.py.
 
 Run (from the repo root):
   python experiments/run_esv3.py --limit-pairs 30      # dev pilot, the three current solvers
@@ -145,7 +147,7 @@ USC_SKIPPED = "not run in this condition: USC is a solver-only control, measured
 def judge_choice(call: Optional[Dict[str, Any]], candidates: List[Dict[str, Any]],
                  answer_format: Optional[str] = None) -> Tuple[Optional[int], Optional[str]]:
     """The judge-select control's pick, as (index into candidates, how). Mirrors usc_choice, over the SAME distinct
-    candidates ESV saw rather than over the 4 raw samples, and with one extra outcome: the prompt lets the judge
+    candidates ESV saw rather than over the k raw samples, and with one extra outcome: the prompt lets the judge
     reject every candidate, so an explicit NONE is a decision, not a parse failure.
 
     how: "none" (declined every candidate - the counterpart of ESV's `none_sound`) | "label" | "value" |
@@ -184,7 +186,7 @@ def redecide(record: Dict[str, Any]) -> Dict[str, Any]:
     u = record["methods"]["usc"]
     # USC is a solver-only control: it shows the solver its own samples and has no verifier, so run_esv3.py runs it
     # only in the self-verify condition. In an independent-verifier record the arm is ABSENT, which is not the same
-    # as "USC kept the initial answer" - scoring it as the initial answer would silently report CoT maj@4 as USC
+    # as "USC kept the initial answer" - scoring it as the initial answer would silently report CoT maj@k as USC
     # (the initial answer IS the modal sample). Disagreeing instances with no call in a verifier record are left
     # unscored; unanimous ones keep the answer in every condition, so they stay scored.
     if u.get("skipped") or (record.get("verifier_model") and u["call"] is None and len(cands) >= 2):
@@ -194,7 +196,7 @@ def redecide(record: Dict[str, Any]) -> Dict[str, Any]:
         pick, how = usc_choice(u["call"], record["cot_answers"], fmt_)
         u["chosen_sample"], u["selection"] = pick, how
         # `unresolved` keeps the initial answer, which is USC's documented fallback - but it makes USC look exactly
-        # like CoT maj@4, so analyze_esv3.py reports the rate instead of letting it pass unseen.
+        # like CoT maj@k, so analyze_esv3.py reports the rate instead of letting it pass unseen.
         u.update(final_fields(gold, fmt_, init, record["cot_answers"][pick]["answer"] if pick is not None else None))
     # The judge-select control is opt-in (--judge-select), so most records simply do not carry the arm.
     j = record["methods"].get("judge_select")
@@ -272,7 +274,8 @@ class V3Runner(rm.Runner):
         record = {
             "instance_id": inst["instance_id"], "pair_id": inst["pair_id"], "problem_type": inst["problem_type"],
             "perturbation_type": inst["perturbation_type"], "answer_format": fmt_, "gold": inst["gold"],
-            "model": self.model, "verifier_model": self.verifier_model, "version": V3_VERSION, "initial": initial, "candidates": cands,
+            "model": self.model, "verifier_model": self.verifier_model, "version": V3_VERSION, "k": len(cot),
+            "initial": initial, "candidates": cands,
             "cot_answers": [{"answer": s["answer"], "normalized": s["normalized_answer"]} for s in cot],
             "methods": {"esv3": {"call": verify, "checks": checks},
                         "usc": {"call": usc, **({"skipped": USC_SKIPPED} if self.verifier_model and len(cands) >= 2 else {})},
@@ -282,25 +285,29 @@ class V3Runner(rm.Runner):
 
 
 def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> None:
+    k = common.K
     base = (load_json(common.records_path(model), {}) or {}).get("instances", {})
     vslug = model_slug(args.verifier_model) if args.verifier_model else None
     path = common.verification_path(model, args.verifier_model)
     saved = (load_json(path, {}) or {}).get("instances", {})
     instances = [rm.make_instance(p, kind) for p in pairs for kind in ("original", "perturbed")]
     by_id = {i["instance_id"]: i for i in instances}
-    records = {iid: redecide(r) for iid, r in saved.items() if r.get("version") == V3_VERSION and iid in by_id}
+    # A record is reusable only if it was built from the same k samples: its candidates and vote split depend on k.
+    records = {iid: redecide(r) for iid, r in saved.items() if r.get("version") == V3_VERSION and iid in by_id
+               and len(r.get("cot_answers") or []) == k}
     untouched = {iid: r for iid, r in saved.items() if iid not in by_id}
-    missing = [iid for iid in by_id if any(s is None for s in (base.get(iid) or {}).get("samples", {}).get("cot", [None]))]
+    cot_k = {iid: common.first_k((base.get(iid) or {}).get("samples", {}).get("cot"), k) for iid in by_id}
+    missing = [iid for iid in by_id if cot_k[iid] is None]
     todo = [iid for iid in by_id if iid not in records and iid not in missing]
     # --judge-select is additive: a record that already has its ESV call only needs the control's one extra call,
     # so it is topped up in place rather than re-run. Re-running would pay for the verification call twice.
     topup = ([iid for iid in by_id
               if iid in records and "judge_select" not in records[iid]["methods"]] if args.judge_select else [])
-    print(f"\n=== {model} | {len(instances)} instances | done {len(records)} | to run {len(todo)}"
+    print(f"\n=== {model} | k={k} | {len(instances)} instances | done {len(records)} | to run {len(todo)}"
           + (f" | {len(topup)} to top up with judge-select" if topup else "")
-          + (f" | {len(missing)} skipped: CoT samples incomplete (run run_methods.py --samples-only first)" if missing else ""), flush=True)
+          + (f" | {len(missing)} skipped: CoT samples incomplete (run run_methods.py --k {k} first)" if missing else ""), flush=True)
 
-    metadata = {"model": model, "verifier_model": args.verifier_model, "version": V3_VERSION,
+    metadata = {"model": model, "verifier_model": args.verifier_model, "version": V3_VERSION, "k": k,
                 "decision_rule": DECISION_RULE, "frozen_dataset": common.dataset_ref(), "pairs": len(pairs), "provider_sort": common.PROVIDER_SORT}
     lock = threading.Lock()
     last_save = [time.time()]
@@ -310,7 +317,7 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> None:
             save_json(path, {"metadata": {**metadata, "saved_at": utc_now()}, "instances": {**untouched, **records}})
             last_save[0] = time.time()
 
-    runner = V3Runner(client, model, reasoning_setting(args.reasoning))
+    runner = V3Runner(client, model, reasoning_setting(common.solver_reasoning(model, args.reasoning)))
     runner.verifier_model = args.verifier_model
     runner.verifier_reasoning = reasoning_setting(args.verifier_reasoning)
     runner.judge_select = args.judge_select
@@ -322,8 +329,8 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> None:
             return None
         try:
             if iid in existing:  # top-up: the ESV call is already stored, only the control is missing
-                return runner.add_judge_select(existing[iid], by_id[iid], base[iid]["samples"]["cot"])
-            return runner.run(by_id[iid], base[iid]["samples"]["cot"])
+                return runner.add_judge_select(existing[iid], by_id[iid], cot_k[iid])
+            return runner.run(by_id[iid], cot_k[iid])
         except rm.ApiFailure as exc:
             print(f"    API failure ({exc}); will retry on the next run", flush=True)
         except Exception as exc:  # one broken call must not kill the run
@@ -354,6 +361,7 @@ def run_model(client, model: str, pairs: List[Dict[str, Any]], args) -> None:
 def main(argv: Optional[List[str]] = None, client=None) -> int:
     parser = argparse.ArgumentParser(description="ESV v3 (gold-free) and Universal Self-Consistency.")
     common.add_benchmark_arg(parser)
+    common.add_k_arg(parser)
     parser.add_argument("--models", nargs="+", default=list(SOLVER_MODELS))
     parser.add_argument("--reasoning", default="default", choices=["default", "off", "low", "medium", "high"])
     parser.add_argument("--verifier-model", default=None,
@@ -368,6 +376,7 @@ def main(argv: Optional[List[str]] = None, client=None) -> int:
     parser.add_argument("--limit-pairs", type=int, default=None)
     args = parser.parse_args(argv)
     common.select_benchmark(args.benchmark)
+    common.set_k(args.k)
 
     dataset = load_json(common.FROZEN_DATASET)
     if not dataset or not dataset.get("pairs"):
@@ -380,7 +389,7 @@ def main(argv: Optional[List[str]] = None, client=None) -> int:
         if rm.STOP.is_set():
             print("\nStopped: the API key was rejected (401/expired). Fix the key and rerun to resume.")
             return 1
-    print("\nDone. Build the report with: python experiments/analyze_esv3.py")
+    print(f"\nDone. Audit with: python experiments/analysis/audit_eq2.py --k {common.K} --benchmarks {common.BENCHMARK}")
     return 0
 
 
