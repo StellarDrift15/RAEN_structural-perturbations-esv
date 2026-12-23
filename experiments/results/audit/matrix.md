@@ -1,4 +1,4 @@
-# Combined results matrix
+# Combined results matrix (k = 4)
 
 Offline re-scoring of stored records; no model calls. `CVS` = the checker's
 free-form judge-select pick committed only where Eq. (2) licenses overturning
@@ -10,12 +10,18 @@ benchmark over all pairs (`all` mode).
 | benchmark | solver | n | DQA (1 sample) | DQA maj@4 | CoT (1 sample) | CoT maj@4 | pass@4 (CoT) |
 |---|---|---|---|---|---|---|---|
 | gsm8k | gemma-3-4b-it | 396 | 7.1% | 7.1% | 85.9% | 88.9% | 93.2% |
+| gsm8k | granite-4.2-8b | 396 | 18.2% | 18.9% | 93.9% | 95.2% | 96.7% |
 | gsm8k | mistral-nemo | 396 | 9.1% | 10.6% | 77.3% | 83.6% | 93.4% |
+| gsm8k | phi-4 | 396 | 27.5% | 26.8% | 95.2% | 95.7% | 97.0% |
 | gsm8k | qwen-2.5-7b-instruct | 396 | 18.2% | 18.7% | 86.9% | 90.2% | 94.4% |
 | math500 | gemma-3-4b-it | 488 | 9.6% | 9.8% | 65.8% | 68.0% | 77.3% |
+| math500 | granite-4.2-8b | 488 | 25.6% | 28.7% | 95.7% | 98.4% | 98.8% |
 | math500 | mistral-nemo | 488 | 8.8% | 11.9% | 38.9% | 45.7% | 60.2% |
+| math500 | phi-4 | 488 | 25.6% | 26.0% | 82.8% | 84.8% | 89.8% |
 | jeebench | gemma-3-4b-it | 386 | 11.9% | 11.9% | 28.0% | 31.6% | 50.5% |
+| jeebench | granite-4.2-8b | 386 | 16.1% | 16.8% | 86.0% | 92.5% | 96.6% |
 | jeebench | mistral-nemo | 386 | 12.2% | 11.9% | 12.4% | 16.3% | 33.2% |
+| jeebench | phi-4 | 386 | 17.9% | 18.4% | 49.7% | 53.1% | 72.8% |
 | jeebench | qwen-2.5-7b-instruct | 386 | 21.5% | 19.7% | 28.5% | 34.7% | 54.4% |
 
 ## 2. Checker solving alone (direct Q&A, no ESV structure, no voting)
@@ -27,6 +33,7 @@ benchmark over all pairs (`all` mode).
 | gsm8k | gpt-oss-120b | 396 | **98.0%** |
 | gsm8k | gpt-oss-20b | 396 | **96.7%** |
 | gsm8k | llama-3.1-8b-instruct | 396 | **74.0%** |
+| gsm8k | llama-3.3-70b-instruct | 396 | **96.0%** |
 | gsm8k | mistral-small-3.2-24b-instruct | 396 | **94.4%** |
 | gsm8k | qwen3-14b | 396 | **96.7%** |
 | math500 | gemma-3-12b-it | 488 | **81.8%** |
@@ -34,6 +41,7 @@ benchmark over all pairs (`all` mode).
 | math500 | gpt-oss-120b | 488 | **94.1%** |
 | math500 | gpt-oss-20b | 488 | **95.3%** |
 | math500 | llama-3.1-8b-instruct | 488 | **38.1%** |
+| math500 | llama-3.3-70b-instruct | 488 | **77.3%** |
 | math500 | mistral-small-3.2-24b-instruct | 488 | **77.3%** |
 | math500 | qwen3-14b | 488 | **95.5%** |
 | jeebench | gemma-3-12b-it | 386 | **43.8%** |
@@ -41,6 +49,7 @@ benchmark over all pairs (`all` mode).
 | jeebench | gpt-oss-120b | 386 | **89.1%** |
 | jeebench | gpt-oss-20b | 386 | **94.8%** |
 | jeebench | llama-3.1-8b-instruct | 386 | **9.6%** |
+| jeebench | llama-3.3-70b-instruct | 386 | **40.7%** |
 | jeebench | mistral-small-3.2-24b-instruct | 386 | **47.4%** |
 | jeebench | qwen3-14b | 386 | **87.3%** |
 

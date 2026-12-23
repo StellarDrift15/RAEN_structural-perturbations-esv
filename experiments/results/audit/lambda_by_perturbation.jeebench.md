@@ -1,8 +1,8 @@
-# Lambda by perturbation stratum -- jeebench
+# Lambda by perturbation stratum -- jeebench (k = 4)
 
 `Lambda` is the judge-select selection likelihood ratio, estimated within the stratum.
-`bar(3-1)` and `bar(2-1-1)` are the prior odds ratios favouring the majority, also
-estimated within the stratum. Eq. (2) acts only where Lambda exceeds the bar, so a
+The two `bar(...)` columns are the prior odds ratios favouring the majority in the most
+frequent strong-vote and moderate-vote splits, also estimated within the stratum. Eq. (2) acts only where Lambda exceeds the bar, so a
 stratum where that comparison flips is a stratum the pooled estimate decides wrongly.
 
 ## checker: gemma-3-12b-it

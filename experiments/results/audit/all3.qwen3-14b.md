@@ -1,76 +1,6 @@
-# Eq. (2) audit (checker `qwen3-14b`, bar conditioned on split)
+# Eq. (2) audit (checker `qwen3-14b`, k = 4, bar conditioned on split)
 
 Offline re-scoring of stored records; no model calls. Dev pairs are < 60, test pairs >= 60. Every fit is **per benchmark**.
-
-## gsm8k
-
-Solvers: gemma-3-4b-it, mistral-nemo. Instances: 792.
-
-### Corpus
-
-| vote split | bucket | dev (<60) | test (>=60) | total |
-|---|---|---|---|---|
-| 3-1 | strong vote | 28 | 95 | 123 |
-| 2-1-1 | moderate vote | 23 | 40 | 63 |
-| 2-2 | weak vote | 7 | 17 | 24 |
-| 1-1-1-1 | weak vote | 12 | 16 | 28 |
-
-Gate closed (unanimous, no call): 554. Gate open: 238.
-
-### The bar, fitted three ways
-
-**Conditioned on the split pattern** (Table 9 convention):
-
-| vote split | bucket | bar (dev fit) | bar (test fit) | bar (all fit) | majority right | challengers right |
-|---|---|---|---|---|---|---|
-| 3-1 | strong vote | 99.0 | 67.0 | 69.8 | 102/123 | 8/123 |
-| 2-1-1 | moderate vote | 5.2 | 4.8 | 4.9 | 33/63 | 23/126 |
-| 2-2 | weak vote | 0.2 | 0.4 | 0.3 | 7/24 | 14/24 |
-| 1-1-1-1 | weak vote | 1.5 | 0.6 | 0.8 | 3/28 | 11/84 |
-
-**Conditioned on vote count alone** (Fig. 2 convention):
-
-| to lift... | bar (dev fit) | bar (test fit) | bar (all fit) |
-|---|---|---|---|
-| 1-vote over a 3-vote majority | 33.6 | 33.3 | 34.1 |
-| 1-vote over a 2-vote majority | 9.7 | 5.6 | 6.7 |
-| 2-vote over a 3-vote majority | 3.5 | 5.9 | 5.1 |
-
-## math500
-
-Solvers: gemma-3-4b-it, mistral-nemo. Instances: 976.
-
-### Corpus
-
-| vote split | bucket | dev (<60) | test (>=60) | total |
-|---|---|---|---|---|
-| 3-1 | strong vote | 32 | 90 | 122 |
-| 2-1-1 | moderate vote | 44 | 141 | 185 |
-| 2-2 | weak vote | 6 | 39 | 45 |
-| 1-1-1-1 | weak vote | 54 | 178 | 232 |
-| ragged | ragged | 2 | 7 | 9 |
-
-Gate closed (unanimous, no call): 383. Gate open: 593.
-
-### The bar, fitted three ways
-
-**Conditioned on the split pattern** (Table 9 convention):
-
-| vote split | bucket | bar (dev fit) | bar (test fit) | bar (all fit) | majority right | challengers right |
-|---|---|---|---|---|---|---|
-| 3-1 | strong vote | 65.0 | 23.7 | 30.0 | 86/122 | 9/122 |
-| 2-1-1 | moderate vote | 2.2 | 3.6 | 3.2 | 60/185 | 48/370 |
-| 2-2 | weak vote | 0.5 | 3.7 | 2.7 | 21/45 | 11/45 |
-| 1-1-1-1 | weak vote | 1.2 | 1.1 | 1.2 | 19/232 | 50/696 |
-| ragged | ragged | inf | 0.0 | 0.0 | 0/9 | 3/16 |
-
-**Conditioned on vote count alone** (Fig. 2 convention):
-
-| to lift... | bar (dev fit) | bar (test fit) | bar (all fit) |
-|---|---|---|---|
-| 1-vote over a 3-vote majority | 45.1 | 20.5 | 24.5 |
-| 1-vote over a 2-vote majority | 4.9 | 5.3 | 5.2 |
-| 2-vote over a 3-vote majority | 9.1 | 3.9 | 4.7 |
 
 ## jeebench
 
@@ -105,8 +35,78 @@ Gate closed (unanimous, no call): 78. Gate open: 694.
 | to lift... | bar (dev fit) | bar (test fit) | bar (all fit) |
 |---|---|---|---|
 | 1-vote over a 3-vote majority | 5.0 | 6.3 | 5.8 |
-| 1-vote over a 2-vote majority | 2.0 | 3.4 | 3.0 |
 | 2-vote over a 3-vote majority | 2.4 | 1.9 | 2.0 |
+| 1-vote over a 2-vote majority | 2.0 | 3.4 | 3.0 |
+
+## math500
+
+Solvers: gemma-3-4b-it, mistral-nemo. Instances: 976.
+
+### Corpus
+
+| vote split | bucket | dev (<60) | test (>=60) | total |
+|---|---|---|---|---|
+| 3-1 | strong vote | 32 | 90 | 122 |
+| 2-1-1 | moderate vote | 44 | 141 | 185 |
+| 2-2 | weak vote | 6 | 39 | 45 |
+| 1-1-1-1 | weak vote | 54 | 178 | 232 |
+| ragged | ragged | 2 | 7 | 9 |
+
+Gate closed (unanimous, no call): 383. Gate open: 593.
+
+### The bar, fitted three ways
+
+**Conditioned on the split pattern** (Table 9 convention):
+
+| vote split | bucket | bar (dev fit) | bar (test fit) | bar (all fit) | majority right | challengers right |
+|---|---|---|---|---|---|---|
+| 3-1 | strong vote | 65.0 | 23.7 | 30.0 | 86/122 | 9/122 |
+| 2-1-1 | moderate vote | 2.2 | 3.6 | 3.2 | 60/185 | 48/370 |
+| 2-2 | weak vote | 0.5 | 3.7 | 2.7 | 21/45 | 11/45 |
+| 1-1-1-1 | weak vote | 1.2 | 1.1 | 1.2 | 19/232 | 50/696 |
+| ragged | ragged | inf | 0.0 | 0.0 | 0/9 | 3/16 |
+
+**Conditioned on vote count alone** (Fig. 2 convention):
+
+| to lift... | bar (dev fit) | bar (test fit) | bar (all fit) |
+|---|---|---|---|
+| 1-vote over a 3-vote majority | 45.1 | 20.5 | 24.5 |
+| 2-vote over a 3-vote majority | 9.1 | 3.9 | 4.7 |
+| 1-vote over a 2-vote majority | 4.9 | 5.3 | 5.2 |
+
+## gsm8k
+
+Solvers: gemma-3-4b-it, mistral-nemo. Instances: 792.
+
+### Corpus
+
+| vote split | bucket | dev (<60) | test (>=60) | total |
+|---|---|---|---|---|
+| 3-1 | strong vote | 28 | 95 | 123 |
+| 2-1-1 | moderate vote | 23 | 40 | 63 |
+| 2-2 | weak vote | 7 | 17 | 24 |
+| 1-1-1-1 | weak vote | 12 | 16 | 28 |
+
+Gate closed (unanimous, no call): 554. Gate open: 238.
+
+### The bar, fitted three ways
+
+**Conditioned on the split pattern** (Table 9 convention):
+
+| vote split | bucket | bar (dev fit) | bar (test fit) | bar (all fit) | majority right | challengers right |
+|---|---|---|---|---|---|---|
+| 3-1 | strong vote | 99.0 | 67.0 | 69.8 | 102/123 | 8/123 |
+| 2-1-1 | moderate vote | 5.2 | 4.8 | 4.9 | 33/63 | 23/126 |
+| 2-2 | weak vote | 0.2 | 0.4 | 0.3 | 7/24 | 14/24 |
+| 1-1-1-1 | weak vote | 1.5 | 0.6 | 0.8 | 3/28 | 11/84 |
+
+**Conditioned on vote count alone** (Fig. 2 convention):
+
+| to lift... | bar (dev fit) | bar (test fit) | bar (all fit) |
+|---|---|---|---|
+| 1-vote over a 3-vote majority | 33.6 | 33.3 | 34.1 |
+| 2-vote over a 3-vote majority | 3.5 | 5.9 | 5.1 |
+| 1-vote over a 2-vote majority | 9.7 | 5.6 | 6.7 |
 
 ## Lambda
 
@@ -125,7 +125,7 @@ Gate closed (unanimous, no call): 78. Gate open: 694.
 | math500 | all | 307 | 1535 | 7.8 | 11.2 | 24.8 | [19.1, 34.1] | 53 |
 | pooled (diagnostic only) | dev | 210 | 1052 | 6.3 | 8.0 | 11.9 |  | 69 |
 | pooled (diagnostic only) | test | 578 | 2637 | 9.4 | 11.7 | 16.2 |  | 131 |
-| pooled (diagnostic only) | all | 788 | 3689 | 8.3 | 10.5 | 14.7 | [12.6, 17.3] | 200 |
+| pooled (diagnostic only) | all | 788 | 3689 | 8.3 | 10.5 | 14.7 | [12.7, 17.4] | 200 |
 
 ## Mode `all`
 

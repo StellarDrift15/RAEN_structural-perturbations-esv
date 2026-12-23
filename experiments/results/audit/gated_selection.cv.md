@@ -1,4 +1,4 @@
-# Does the threshold law rescue a weak checker?  (fit mode: `cv`)
+# Does the threshold law rescue a weak checker?  (fit mode: `cv`, k = 4)
 
 `ungated` takes the checker's pick wherever it commits, which is what ESV v3 did. `GATED` takes it only where Lambda clears that vote split's bar. Both Lambda and the bar are fitted without the pair being decided. `pass@4` is the oracle ceiling.
 

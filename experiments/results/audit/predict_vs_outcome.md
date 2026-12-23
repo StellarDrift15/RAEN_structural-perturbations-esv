@@ -27,7 +27,7 @@ forming the odds, which bounds the bar when a cell empties. It is OFF by default
 sensitivity analysis, never as the primary fit: switching it on after seeing the outcomes would be
 exactly the post-hoc tuning this script exists to rule out.
 
-**Bar estimator: `none`**  (the pre-registered primary fit)
+**Sample budget k = 4. Bar estimator: `none`**  (the pre-registered primary fit)
 
 ## Per-bucket prediction (fit on dev pairs, scored on test pairs)
 
